@@ -4,18 +4,52 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Experiment in whether LLM agents can play Minecraft. Currently a single-agent test: `agent.js` connects a Mineflayer bot to a local 1.20.4 server (online-mode=false) and lets Claude choose actions until it has collected 5 logs. Server setup is in README.md.
+An experiment in whether LLM agents can play Minecraft. `agent.js` connects one Mineflayer bot to a local Paper 1.20.4 server in `server/` (git-ignored; `online-mode=false`, `enforce-secure-profile=false`). An LLM on Lehmus AI, the University of Oulu's OpenAI-compatible gateway, picks each action. The goal comes from the selected **role** (`ROLE` in `.env`):
+- `wood` (default): collect `GOAL_LOGS` logs. This is the original experiment. Keep its prompt and tools unchanged so results stay comparable across runs.
+- `house`: gather wood, get wool from sheep, craft a bed, and build a 4x4 house with the bed inside.
+
+User-facing setup is in README.md.
 
 ## Commands
 
-- `npm install`: install dependencies. Requires Node 22+, which mineflayer needs.
-- `npm start`: run the agent. Needs `.env` (copy `.env.example`) and a running server on `MC_HOST:MC_PORT`.
-- `node --check agent.js`: syntax check. There are no tests or linter.
+- `npm install`: install dependencies. Needs Node 22+, which mineflayer requires.
+- `npm start`: run the agent. Needs `.env` (copy it from `.env.example`) and a server running on `MC_HOST:MC_PORT`.
+- `cd server; java -Xmx2G -jar server.jar nogui`: start the server.
+- `node --check agent.js skills.js roles.js`: syntax check. There are no tests or linter. To test skills in-game without the LLM, write a throwaway script that creates its own bot and calls `createSkills` directly. Give it a different username so it doesn't collide with `MC_USERNAME`.
 
-## Architecture (agent.js)
+## Files
 
-- **LLM decides, Mineflayer executes.** There's a manual tool-use loop on `client.messages.create`. It uses `tool_choice: auto` with `disable_parallel_tool_use` rather than forced tool choice, because Opus 5.5, Sonnet 5.5 and Fable 5.1 return a 400 on forced `tool_choice`, and `MODEL` is configurable. Each tool schema has a required `reasoning` field, which is echoed to in-game chat.
-- The conversation history is kept across steps. Each tool result contains the action result or error plus a fresh observation, so the model can recover from failures. `response.content` is appended unchanged, thinking blocks included.
-- `collect_block` and `move_to` are wrapped in `withTimeout`. On timeout, it stops the pathfinder and cancels the collectblock task.
-- `safeChat` truncates messages and strips a leading `/`, so the LLM can't run server commands.
-- **Logs are the analysis output.** Each run writes `logs/run_<ts>.jsonl` with `type` set to `run_start`, `step` or `summary`. Keep this schema stable. If you add fields, append them rather than renaming existing ones.
+- `agent.js`: config, bot setup, the browser viewer, low-level actions (`collect_block`, `move_to`, `look_around`), the LLM loop and logging.
+- `roles.js`: `getRole(name, cfg)` returns the role's goal, system prompt, allowed tool names and `defaultMaxSteps`. `MAX_STEPS` in `.env` overrides that default; leave it empty to use the role's value.
+- `skills.js`: `createSkills(bot, getMcData, { withAbort })` returns the higher-level skills used by the house role: `craftItem`, `hunt`, `explore`, `buildHouse`, `houseStatus`, `houseComplete` and `observationExtras`.
+
+## Architecture
+
+- **LLM decides, Mineflayer executes.** The agent runs a manual tool-use loop on the OpenAI SDK's `client.chat.completions.create`, with `baseURL` pointing at Lehmus. `MODEL` is a Lehmus Public Model ID; the default is GPT OSS 120B, `azsydsttjnlbfjbgqnwd`. The loop sends `tool_choice: 'auto'` and doesn't send `parallel_tool_calls`, because the gateway only supports a subset of OpenAI parameters. If the model returns several tool calls, only the first is executed and the others get an error reply. `LEHMUS_BASE_URL` must end at `/v1`, because the SDK appends the endpoint path itself.
+- **Tools** are defined once in `TOOL_DEFS` and filtered by `ROLE.tools` into the OpenAI function format in `TOOLS`. `executeAction` also rejects tools the role doesn't allow. Each tool schema has a required `reasoning` field, which is echoed to in-game chat.
+- **History**: the conversation is kept across steps. Each tool result contains the action result or error plus a fresh observation, so the model can recover from failures. The assistant message is appended with only `content` and `tool_calls`; reasoning fields are dropped. For the house role, the observation also includes `observationExtras()`: planks, wool, beds, the nearest crafting table, the nearest sheep and the house status.
+- **Timeouts and cancellation**: `collect_block`, `move_to` and `craft_item` use `withTimeout`, which on timeout stops the pathfinder and cancels the collectblock task. `withTimeout` does not stop the underlying promise, so long skills (`hunt`, `explore`, `build_house`) run through `runAbortable`. It passes an `isAborted()` callback that the skill checks in its loops. `build_house` has its own `BUILD_TIMEOUT_MS`, default 10 min.
+- **Success** is decided by `goalReached()`: the log count for `wood`, `skills.houseComplete()` for `house`.
+- **Viewer**: on spawn, `prismarine-viewer` serves a 3D browser view at `http://localhost:VIEWER_PORT` (default 3007; `0` disables it).
+  - It's first person by default; `VIEWER_FIRST_PERSON=false` switches to a third-person orbit camera.
+  - The agent then waits `VIEWER_START_DELAY_S` (default 10) before its first step.
+  - The viewer needs the `canvas` package, and it closes when the process exits.
+- **`safeChat`** truncates messages and strips a leading `/`, so the LLM can't run server commands.
+
+## Mineflayer gotchas (learned in testing)
+
+- **Inventory updates arrive late after crafting.** Calling `bot.craft(recipe, n)` with n > 1 fails with "missing ingredient". `craftItem` therefore crafts one batch at a time and calls `waitForInventorySettled()` between crafts.
+- **Beds have extra recipes.** `recipesAll` also returns "re-dye a bed" recipes, so `describeRecipe` prefers the one that uses wool.
+- **The house is a fixed layout.** It's built relative to an origin corner: a 4x4 footprint, 2-high walls, a flat roof, a door gap at (1, 0), and the bed at (1, 1)→(1, 2).
+  - The bed is placed first, from the spot outside the door, facing +z, so it points into the house.
+  - Then the walls and roof go up in passes; each block needs a solid neighbour to be placed against.
+  - While building, the bot uses `Movements` with `canDig = false` and no scaffolding blocks, so it never digs through or builds into its own walls. It stands on spots two blocks outside the walls.
+  - `houseOrigin` persists, so calling `build_house` again resumes the same house.
+- **Sheep may be missing.** Some areas have no sheep; the test world near spawn had only cows and chickens. That's why `hunt` lists the mobs it can see and the role has an `explore` tool.
+
+## Logs
+
+**Logs are the analysis output.** Each run writes `logs/run_<ts>.jsonl` with `type` set to `run_start`, `step` or `summary`.
+- Keep this schema stable. If you add fields, append them rather than renaming existing ones.
+- The summary already appends `role`, and `house` for the house role.
+- `logs_in_inventory` is kept for every role.

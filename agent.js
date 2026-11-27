@@ -6,34 +6,42 @@ const path = require('path');
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const collectBlock = require('mineflayer-collectblock').plugin;
-const Anthropic = require('@anthropic-ai/sdk');
+const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
+const OpenAI = require('openai');
+const { getRole } = require('./roles');
+const { createSkills } = require('./skills');
 
 const CONFIG = {
   host: process.env.MC_HOST || 'localhost',
   port: parseInt(process.env.MC_PORT || '25565', 10),
   version: process.env.MC_VERSION || '1.20.4',
   username: process.env.MC_USERNAME || 'Agent1',
-  model: process.env.MODEL || 'claude-haiku-5-5',
-  maxSteps: parseInt(process.env.MAX_STEPS || '30', 10),
+  // Lehmus AI (University of Oulu) OpenAI-compatible gateway. MODEL is a Lehmus Public Model ID.
+  baseURL: process.env.LEHMUS_BASE_URL || 'https://api.lehmus-ai.oulu.fi/v1',
+  model: process.env.MODEL || 'azsydsttjnlbfjbgqnwd', // GPT OSS 120B
+  maxTokens: parseInt(process.env.MAX_TOKENS || '8000', 10),
+  maxSteps: null, // set below: MAX_STEPS, or the role's default
   actionTimeoutMs: parseInt(process.env.ACTION_TIMEOUT_MS || '60000', 10),
   goalLogs: parseInt(process.env.GOAL_LOGS || '5', 10),
+  viewerPort: parseInt(process.env.VIEWER_PORT ?? '3007', 10), // 0 disables the browser viewer
+  viewerDelayS: parseInt(process.env.VIEWER_START_DELAY_S ?? '10', 10), // pause before the agent starts
+  viewerFirstPerson: (process.env.VIEWER_FIRST_PERSON ?? 'true').toLowerCase() !== 'false', // false = third-person orbit camera
+  role: (process.env.ROLE || 'wood').toLowerCase().trim(), // see roles.js
+  buildTimeoutMs: parseInt(process.env.BUILD_TIMEOUT_MS || '600000', 10), // build_house can take minutes
 };
 
-const GOAL = `collect ${CONFIG.goalLogs} logs`;
+const ROLE = getRole(CONFIG.role, CONFIG);
+CONFIG.maxSteps = parseInt(process.env.MAX_STEPS || String(ROLE.defaultMaxSteps), 10);
 
-const SYSTEM_PROMPT = `You control a Minecraft bot named ${CONFIG.username} on a survival server.
-Your goal: ${GOAL} (any wood type: oak_log, birch_log, spruce_log, ...).
-Each turn you receive an observation of the game state and the result of your previous action.
-Respond by calling exactly ONE tool per turn. Always fill in "reasoning" with one short sentence.
-Logs can be mined by hand. collect_block is usually the fastest way to get them.
-If an action fails, read the error and try something different (e.g. another log type, look_around, or move somewhere else).
-Call done only when the goal is reached or you are certain it cannot be reached.`;
+const GOAL = ROLE.goal;
+const SYSTEM_PROMPT = ROLE.systemPrompt;
 
 const reasoningProp = {
   reasoning: { type: 'string', description: 'One short sentence: why this action.' },
 };
 
-const TOOLS = [
+// Tool definitions (name/description/input_schema), converted to OpenAI function-tool format below.
+const TOOL_DEFS = [
   {
     name: 'collect_block',
     description:
@@ -64,6 +72,57 @@ const TOOLS = [
     },
   },
   {
+    name: 'craft_item',
+    description:
+      'Craft an item from the inventory. Uses a nearby crafting table (or places one from the inventory) when the recipe needs it. ' +
+      '"planks" crafts planks from whatever logs you have; "bed" crafts a bed from whatever wool colour you have.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        item_name: { type: 'string', description: 'Item name, e.g. "oak_planks", "planks", "crafting_table", "white_bed".' },
+        count: { type: 'integer', minimum: 1, maximum: 64, description: 'How many items you want in total.' },
+        ...reasoningProp,
+      },
+      required: ['item_name', 'count', 'reasoning'],
+    },
+  },
+  {
+    name: 'hunt',
+    description: 'Chase and kill the nearest mobs of the given type (within 48 blocks) and pick up the drops. Sheep drop 1 wool each.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        mob_name: { type: 'string', description: 'Mob type, e.g. "sheep".' },
+        count: { type: 'integer', minimum: 1, maximum: 5, description: 'How many to kill.' },
+        ...reasoningProp,
+      },
+      required: ['mob_name', 'count', 'reasoning'],
+    },
+  },
+  {
+    name: 'explore',
+    description:
+      'Walk up to `distance` blocks in a compass direction to find new areas. Stops early when a `look_for` mob comes into view. ' +
+      'Reports where you ended up and which mobs are visible.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
+        distance: { type: 'integer', minimum: 16, maximum: 200, description: 'How far to walk.' },
+        look_for: { type: 'string', description: 'Optional mob to look for, e.g. "sheep".' },
+        ...reasoningProp,
+      },
+      required: ['direction', 'distance', 'reasoning'],
+    },
+  },
+  {
+    name: 'build_house',
+    description:
+      'Build a 4x4 wooden house (2-high walls, flat roof, door gap) on the nearest flat clear spot, with the bed placed inside. ' +
+      'Needs a bed and enough planks in the inventory. If it stops part-way, call it again to continue the same house.',
+    input_schema: { type: 'object', properties: { ...reasoningProp }, required: ['reasoning'] },
+  },
+  {
     name: 'look_around',
     description: 'Return a fuller list of block types within 16 blocks, with counts and nearest positions.',
     input_schema: { type: 'object', properties: { ...reasoningProp }, required: ['reasoning'] },
@@ -87,6 +146,11 @@ const TOOLS = [
     },
   },
 ];
+
+const TOOLS = TOOL_DEFS.filter((t) => ROLE.tools.includes(t.name)).map((t) => ({
+  type: 'function',
+  function: { name: t.name, description: t.description, parameters: t.input_schema },
+}));
 
 // ---------- logging ----------
 
@@ -114,6 +178,10 @@ const bot = mineflayer.createBot({
 });
 bot.loadPlugin(pathfinder);
 bot.loadPlugin(collectBlock);
+
+const skills = createSkills(bot, () => mcData, {
+  withAbort: (promise, ms) => withTimeout(promise, ms, stopMovement),
+});
 
 bot.on('kicked', (reason) => {
   const text = typeof reason === 'string' ? reason : JSON.stringify(reason);
@@ -146,6 +214,20 @@ bot.once('spawn', async () => {
   bot.pathfinder.setMovements(movements);
 
   console.log(`[bot] Spawned as ${bot.username} on ${CONFIG.host}:${CONFIG.port} (MC ${bot.version}).`);
+
+  if (CONFIG.viewerPort > 0) {
+    try {
+      // 3D view of the world around the bot, in the browser (no Minecraft client needed).
+      mineflayerViewer(bot, { port: CONFIG.viewerPort, firstPerson: CONFIG.viewerFirstPerson });
+      console.log(`[viewer] Watch the bot at http://localhost:${CONFIG.viewerPort}`);
+      if (CONFIG.viewerDelayS > 0) {
+        console.log(`[viewer] Starting the agent in ${CONFIG.viewerDelayS}s so you can open the page...`);
+        await new Promise((r) => setTimeout(r, CONFIG.viewerDelayS * 1000));
+      }
+    } catch (err) {
+      console.error(`[viewer] Could not start: ${err.message}`);
+    }
+  }
   safeChat(`${CONFIG.username} online`);
 
   try {
@@ -208,7 +290,13 @@ function buildObservation() {
     nearest_logs: nearestLogs,
     time_of_day: bot.time.timeOfDay, // 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
     is_day: bot.time.isDay,
+    ...(ROLE.name === 'house' ? skills.observationExtras() : {}),
   };
+}
+
+function goalReached() {
+  if (ROLE.name === 'house') return skills.houseComplete();
+  return countLogs() >= CONFIG.goalLogs;
 }
 
 // Resolve what the LLM asked for to a list of block ids. "log"/"wood" means any log.
@@ -282,8 +370,26 @@ function lookAroundAction() {
   return JSON.stringify({ blocks_within_16: summary });
 }
 
+// Run a long skill with a timeout. On timeout the skill sees isAborted() === true and stops at its next check.
+function runAbortable(fn, input, ms) {
+  const token = { aborted: false };
+  return withTimeout(fn(input, () => token.aborted), ms, () => {
+    token.aborted = true;
+    stopMovement();
+  });
+}
+
 async function executeAction(name, input) {
+  if (!ROLE.tools.includes(name)) throw new Error(`Tool "${name}" is not available in this role.`);
   switch (name) {
+    case 'craft_item':
+      return withTimeout(skills.craftItem(input), CONFIG.actionTimeoutMs, stopMovement);
+    case 'hunt':
+      return runAbortable(skills.hunt, input, CONFIG.actionTimeoutMs * 2);
+    case 'explore':
+      return runAbortable(skills.explore, input, CONFIG.actionTimeoutMs * 3);
+    case 'build_house':
+      return runAbortable(skills.buildHouse, input, CONFIG.buildTimeoutMs);
     case 'collect_block':
       return withTimeout(collectBlockAction(input), CONFIG.actionTimeoutMs, stopMovement);
     case 'move_to':
@@ -303,14 +409,15 @@ async function executeAction(name, input) {
 // ---------- agent loop ----------
 
 async function runAgent() {
-  const client = new Anthropic(); // reads ANTHROPIC_API_KEY
+  if (!process.env.LEHMUS_API_KEY) throw new Error('LEHMUS_API_KEY is not set. Put your Lehmus AI key in .env.');
+  const client = new OpenAI({ apiKey: process.env.LEHMUS_API_KEY, baseURL: CONFIG.baseURL });
   const runStart = Date.now();
   const totals = { input_tokens: 0, output_tokens: 0 };
   let stepsUsed = 0;
   let endReason = 'step limit reached';
 
   logLine({ type: 'run_start', timestamp: new Date().toISOString(), config: CONFIG, goal: GOAL, system: SYSTEM_PROMPT, tools: TOOLS });
-  console.log(`[agent] Goal: ${GOAL}. Model: ${CONFIG.model}. Log: ${LOG_FILE}`);
+  console.log(`[agent] Role: ${ROLE.name}. Goal: ${GOAL}. Model: ${CONFIG.model}. Log: ${LOG_FILE}`);
 
   const messages = [];
   let observation = buildObservation();
@@ -321,36 +428,47 @@ async function runAgent() {
 
   for (let step = 1; step <= CONFIG.maxSteps; step++) {
     if (disconnected) { endReason = `bot ${disconnected}`; break; }
-    if (countLogs() >= CONFIG.goalLogs) { endReason = 'goal reached'; break; }
+    if (goalReached()) { endReason = 'goal reached'; break; }
     stepsUsed = step;
 
+    // parallel_tool_calls is not sent: the Lehmus gateway only supports a subset of OpenAI params.
+    // If the model returns several tool calls anyway, only the first is executed (see below).
     const request = {
       model: CONFIG.model,
-      max_tokens: 16000, // thinking is on by default and counts toward this
-      system: SYSTEM_PROMPT,
+      max_tokens: CONFIG.maxTokens, // reasoning tokens count toward this
       tools: TOOLS,
-      tool_choice: { type: 'auto', disable_parallel_tool_use: true },
-      messages,
+      tool_choice: 'auto',
+      messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
     };
     const promptSnapshot = JSON.parse(JSON.stringify({ system: SYSTEM_PROMPT, messages }));
 
     const llmStart = Date.now();
     let response;
     try {
-      response = await client.messages.create(request);
+      response = await client.chat.completions.create(request);
     } catch (err) {
-      const msg = err instanceof Anthropic.APIError ? `${err.status} ${err.message}` : err.message;
+      const msg = err instanceof OpenAI.APIError ? `${err.status} ${err.message}` : err.message;
       console.error(`[agent] LLM call failed: ${msg}`);
       logLine({ type: 'step', step, timestamp: new Date().toISOString(), observation, prompt: promptSnapshot, llm_error: msg, logs_in_inventory: countLogs() });
       endReason = `LLM error: ${msg}`;
       break;
     }
     const llmLatencyMs = Date.now() - llmStart;
-    totals.input_tokens += response.usage.input_tokens;
-    totals.output_tokens += response.usage.output_tokens;
+    const inputTokens = response.usage?.prompt_tokens ?? 0;
+    const outputTokens = response.usage?.completion_tokens ?? 0;
+    totals.input_tokens += inputTokens;
+    totals.output_tokens += outputTokens;
 
-    messages.push({ role: 'assistant', content: response.content });
-    const toolUse = response.content.find((b) => b.type === 'tool_use');
+    const choice = response.choices?.[0] || {};
+    const message = choice.message || {};
+    const toolCalls = message.tool_calls || [];
+    // Keep only the fields OpenAI-compatible servers accept back in history (reasoning fields are dropped).
+    messages.push({
+      role: 'assistant',
+      content: message.content ?? null,
+      ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+    });
+    const toolCall = toolCalls[0];
 
     let action = null;
     let result = null;
@@ -358,12 +476,12 @@ async function runAgent() {
     let actionDurationMs = 0;
     let stop = false;
 
-    if (response.stop_reason === 'refusal') {
+    if (choice.finish_reason === 'content_filter') {
       error = 'Model refused the request.';
       endReason = 'model refusal';
       stop = true;
-    } else if (!toolUse) {
-      error = response.stop_reason === 'max_tokens'
+    } else if (!toolCall) {
+      error = choice.finish_reason === 'length'
         ? 'Response hit max_tokens before a tool call. Think less and call exactly one tool.'
         : 'No tool call in response. You must call exactly one tool.';
       messages.push({
@@ -371,38 +489,50 @@ async function runAgent() {
         content: `${error}\n\nObservation:\n${JSON.stringify(buildObservation(), null, 2)}`,
       });
     } else {
-      const { reasoning, ...args } = toolUse.input || {};
-      action = { tool: toolUse.name, input: args, reasoning };
-      console.log(`[step ${step}] ${toolUse.name} ${JSON.stringify(args)} — ${reasoning || ''}`);
-      safeChat(`[${step}] ${toolUse.name} ${JSON.stringify(args)} - ${reasoning || ''}`);
-
-      const actionStart = Date.now();
+      const toolName = toolCall.function?.name;
+      let input = {};
       try {
-        result = await executeAction(toolUse.name, toolUse.input || {});
-      } catch (err) {
-        error = err.message || String(err);
+        input = JSON.parse(toolCall.function?.arguments || '{}') || {};
+      } catch {
+        error = `Tool arguments were not valid JSON: ${toolCall.function?.arguments}`;
       }
-      actionDurationMs = Date.now() - actionStart;
+      const { reasoning, ...args } = input;
+      action = { tool: toolName, input: args, reasoning };
+
+      if (!error) {
+        console.log(`[step ${step}] ${toolName} ${JSON.stringify(args)} — ${reasoning || ''}`);
+        safeChat(`[${step}] ${toolName} ${JSON.stringify(args)} - ${reasoning || ''}`);
+
+        const actionStart = Date.now();
+        try {
+          result = await executeAction(toolName, input);
+        } catch (err) {
+          error = err.message || String(err);
+        }
+        actionDurationMs = Date.now() - actionStart;
+      }
       if (error) console.log(`[step ${step}]   error: ${error}`);
       else console.log(`[step ${step}]   result: ${String(result).slice(0, 200)}`);
 
-      if (toolUse.name === 'done') {
-        endReason = `agent called done: ${toolUse.input?.reason}`;
+      if (toolName === 'done' && !error) {
+        endReason = `agent called done: ${input.reason}`;
         stop = true;
       }
 
       const next = disconnected ? null : buildObservation();
       messages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: toolUse.id,
-            is_error: Boolean(error),
-            content: `${error ? `ERROR: ${error}` : result}\n\nObservation:\n${JSON.stringify(next, null, 2)}`,
-          },
-        ],
+        role: 'tool',
+        tool_call_id: toolCall.id,
+        content: `${error ? `ERROR: ${error}` : result}\n\nObservation:\n${JSON.stringify(next, null, 2)}`,
       });
+      // Every tool call needs a reply; extra parallel calls are not executed.
+      for (const extra of toolCalls.slice(1)) {
+        messages.push({
+          role: 'tool',
+          tool_call_id: extra.id,
+          content: 'ERROR: Not executed. Call exactly one tool per turn.',
+        });
+      }
     }
 
     logLine({
@@ -415,8 +545,8 @@ async function runAgent() {
       action,
       action_result: result,
       action_error: error,
-      input_tokens: response.usage.input_tokens,
-      output_tokens: response.usage.output_tokens,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
       llm_latency_ms: llmLatencyMs,
       action_duration_ms: actionDurationMs,
       logs_in_inventory: disconnected ? null : countLogs(),
@@ -426,11 +556,12 @@ async function runAgent() {
     if (!disconnected) observation = buildObservation();
   }
 
-  if (!disconnected && countLogs() >= CONFIG.goalLogs) endReason = 'goal reached';
+  const reached = !disconnected && goalReached();
+  if (reached) endReason = 'goal reached';
 
   const logs = disconnected ? null : countLogs();
   const summary = {
-    success: logs !== null && logs >= CONFIG.goalLogs,
+    success: reached,
     end_reason: endReason,
     steps_used: stepsUsed,
     logs_in_inventory: logs,
@@ -439,11 +570,13 @@ async function runAgent() {
     total_tokens: totals.input_tokens + totals.output_tokens,
     total_time_s: round((Date.now() - runStart) / 1000),
     log_file: LOG_FILE,
+    role: ROLE.name,
+    ...(ROLE.name === 'house' ? { house: disconnected ? null : skills.houseStatus() } : {}),
   };
   logLine({ type: 'summary', timestamp: new Date().toISOString(), ...summary });
 
   console.log('\n===== RUN SUMMARY =====');
-  for (const [k, v] of Object.entries(summary)) console.log(`${k.padEnd(18)} ${v}`);
-  safeChat(summary.success ? `Done! I have ${logs} logs.` : `Stopping: ${endReason}`);
+  for (const [k, v] of Object.entries(summary)) console.log(`${k.padEnd(18)} ${v && typeof v === 'object' ? JSON.stringify(v) : v}`);
+  safeChat(summary.success ? (ROLE.name === 'house' ? 'Done! The house is built with a bed inside.' : `Done! I have ${logs} logs.`) : `Stopping: ${endReason}`);
   await new Promise((r) => setTimeout(r, 300)); // let the last chat message flush
 }

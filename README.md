@@ -1,99 +1,128 @@
-# Can-agents-beat-minecraft
-AI - Engineering
+# Can agents beat Minecraft?
 
-Minimal single-agent test: one LLM-controlled bot (`Agent1`) joins a local Minecraft server
-and collects 5 logs. The LLM decides (via Claude tool calling), Mineflayer executes.
+An AI-engineering experiment. A Minecraft bot plays on a local server, and an LLM decides what it does.
+The LLM runs on **Lehmus AI** (University of Oulu). Mineflayer carries out the actions in the game.
 
-## Requirements
+There are two tasks (roles) the bot can do:
 
-- **Node.js 22+**. Current `mineflayer` / `minecraft-protocol` releases require Node 22, so Node 18 won't work.
-- **Java 17 or 21** to run the Minecraft 1.20.4 server.
-- An Anthropic API key.
+| Role | Goal |
+|---|---|
+| `wood` (default) | Collect 5 logs |
+| `house` | Gather wood, get wool from sheep, craft a bed, and build a small house with the bed inside |
 
-## 1. Start a Minecraft 1.20.4 server (online-mode=false)
+---
 
-Use either Paper or vanilla. Run all commands from this repo; the server lives in `server/` (git-ignored).
+## 1. What you need
 
-**Option A: Paper (recommended, lighter)**
+- **Node.js 22 or newer**: https://nodejs.org
+- **Java 17 or newer**, to run the Minecraft server: https://adoptium.net
+- **A Lehmus AI API key**: create one at https://portal.lehmus-ai.oulu.fi/. You need the university network or VPN.
+- *(Optional)* **Minecraft Java Edition 1.20.4**, if you want to join the world yourself. You don't need it to watch the bot.
 
-1. Open https://papermc.io/downloads/all, choose version **1.20.4**, and download the latest build.
-2. Save it as `server/server.jar`.
+## 2. One-time setup
 
-**Option B: Vanilla** (requires `curl` and `jq`)
+Open a terminal in this folder and run:
 
-```bash
-mkdir -p server && cd server
-VERSION_URL=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json \
-  | jq -r '.versions[] | select(.id=="1.20.4") | .url')
-curl -o server.jar "$(curl -s "$VERSION_URL" | jq -r '.downloads.server.url')"
-cd ..
 ```
-
-**Then (both options):**
-
-```bash
-cd server
-java -Xmx2G -jar server.jar nogui      # first run generates eula.txt + server.properties, then exits
-sed -i 's/eula=false/eula=true/' eula.txt
-sed -i 's/online-mode=true/online-mode=false/' server.properties
-java -Xmx2G -jar server.jar nogui      # start for real; leave this terminal open
-```
-
-Wait for `Done (...)! For help, type "help"` before you start the bot. The server listens on `localhost:25565`.
-Optional: set `difficulty=peaceful` in `server.properties` so mobs don't interfere with the test.
-If the bot is kicked at login or on its first chat message with a secure-profile or public-key error, set `enforce-secure-profile=false` in `server.properties` and restart the server.
-Join from your own client with the same version (1.20.4, multiplayer → `localhost`) to watch the bot.
-
-## 2. Run the bot
-
-```bash
 npm install
-cp .env.example .env     # then put your key in ANTHROPIC_API_KEY
-npm start                # = node agent.js
 ```
 
-The bot says `Agent1 online` in chat, then posts each chosen action and its reasoning to chat as it plays.
+**Set up the Minecraft server** (skip this if `server/server.jar` already exists):
 
-### Configuration (`.env`)
+1. Download **Paper 1.20.4** from https://papermc.io/downloads/all and save it as `server/server.jar`.
+2. Run it once. It creates its config files and then stops:
+   ```
+   cd server
+   java -Xmx2G -jar server.jar nogui
+   ```
+3. Open `server/eula.txt` and change it to `eula=true`. This means you accept the Minecraft EULA.
+4. Open `server/server.properties` and set:
+   ```
+   online-mode=false
+   enforce-secure-profile=false
+   ```
+   *(Optional)* Also set `difficulty=peaceful` so monsters don't attack the bot.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | – | Required |
-| `MODEL` | `claude-haiku-5-5` | Claude model used for decisions |
-| `MC_HOST` / `MC_PORT` / `MC_VERSION` | `localhost` / `25565` / `1.20.4` | Server connection |
-| `MC_USERNAME` | `Agent1` | Bot name |
-| `MAX_STEPS` | `30` | Max LLM decisions per run |
-| `ACTION_TIMEOUT_MS` | `60000` | Timeout per `collect_block` / `move_to` action |
-| `GOAL_LOGS` | `5` | Logs needed for success |
+**Add your API key:**
 
-## How it works
+1. Copy `.env.example` to a new file called `.env`.
+2. Paste your key after `LEHMUS_API_KEY=`, with no spaces or quotes.
 
-Each step: build an observation (position, health, food, inventory, 5 nearest logs, time of day) →
-send it to Claude with the goal → Claude calls exactly one tool → Mineflayer executes it → the result
-(or error) plus a fresh observation goes back to Claude as the tool result. The full conversation is
-kept, so the model can see its earlier failures and recover.
+`.env` is never committed to git, so your key stays private.
 
-Tools: `collect_block(block_name, count)` (mineflayer-collectblock; `"log"` matches any log type),
-`move_to(x, y, z)` (mineflayer-pathfinder), `look_around()`, `chat(message)`, `done(reason)`.
-Each tool also takes a short `reasoning` string, which is what appears in chat.
+## 3. Run it
 
-The run stops when the inventory has 5 logs (success), the model calls `done`, the step limit is hit,
-the bot is disconnected or kicked, or an API call fails.
+You need **two terminals**.
 
-## Logs
-
-Each run writes `logs/run_<timestamp>.jsonl`, with one JSON object per line and a `type` field on each:
-
-- `run_start`: config, goal, system prompt, and tool definitions (written once).
-- `step`: `step`, `timestamp`, `observation`, `prompt` (system + full message history sent),
-  `llm_response` (the raw API response), `action`, `action_result`, `action_error`, `input_tokens`,
-  `output_tokens`, `llm_latency_ms`, `action_duration_ms`, `logs_in_inventory`.
-- `summary`: `success`, `end_reason`, `steps_used`, token totals, `total_time_s`.
-
-The same summary is printed to the console at the end of the run.
-
-Quick look with jq:
-
-```bash
-jq -c 'select(.type=="step") | {step, tool: .action.tool, err: .action_error, logs: .logs_in_inventory, ms: .llm_latency_ms}' logs/run_*.jsonl
+**Terminal 1: start the server**
 ```
+cd server
+java -Xmx2G -jar server.jar nogui
+```
+Wait until it prints `Done (...)! For help, type "help"`. To stop the server later, type `stop` in this terminal.
+
+**Terminal 2: start the bot**
+```
+npm start
+```
+
+## 4. Watch the bot
+
+When the bot starts, it prints:
+
+```
+[viewer] Watch the bot at http://localhost:3007
+```
+
+Open that address in your browser. You'll see the world through the bot's eyes. The bot waits 10 seconds before it starts, so you have time to open the page.
+
+You can also follow the bot in the terminal. Each step prints the action the bot chose and the reason it gave, and the bot posts the same thing in the in-game chat.
+
+**Joining the world yourself (optional):**
+1. In the Minecraft Launcher, start version 1.20.4.
+2. Go to Multiplayer → Add Server, and enter `localhost` as the address.
+3. To fly around without getting in the bot's way, type `op <your name>` in the server terminal. Then type `/gamemode spectator` in game.
+
+## 5. Settings (`.env`)
+
+The most useful ones:
+
+| Setting | What it does |
+|---|---|
+| `ROLE` | `wood` or `house` |
+| `MODEL` | Which Lehmus model decides. The model IDs are listed in `.env.example`. The default is GPT OSS 120B. |
+| `MAX_STEPS` | Maximum number of decisions. Leave it empty for the role's default: 30 for wood, 60 for house. |
+| `GOAL_LOGS` | How many logs the `wood` role needs (default 5) |
+| `VIEWER_PORT` | Browser viewer port (default 3007). Set it to `0` to turn the viewer off. |
+| `VIEWER_FIRST_PERSON` | `true` shows the bot's view; `false` gives a camera you can rotate. |
+| `VIEWER_START_DELAY_S` | Seconds to wait before the bot starts (default 10) |
+
+**To try the house task**, set `ROLE=house` in `.env` and run `npm start`.
+
+The bot then has to do this itself:
+1. Collect about 12 logs.
+2. Craft planks and a crafting table.
+3. Find and kill 3 sheep for wool. Some areas have no sheep, so the bot may need to explore.
+4. Craft a bed.
+5. Build the house. The house is 4x4, with 2-high walls, a flat roof, a doorway, and the bed inside.
+
+## 6. Results
+
+Every run saves a log file in `logs/` (`run_<time>.jsonl`), with one line per step. It records:
+- what the bot saw
+- what the LLM decided, and why
+- what happened when it acted
+- how many tokens it used and how long it took
+
+The last line is a summary: whether it succeeded, why it stopped, how many steps it used, the total tokens, and the total time. The same summary is printed in the terminal at the end.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Connection refused` | The server isn't running, or it hasn't finished starting yet. |
+| `LLM call failed: 404` | `LEHMUS_BASE_URL` must be exactly `https://api.lehmus-ai.oulu.fi/v1`. |
+| `LLM call failed: 401/403` | The API key is wrong, or it isn't allowed to use that model. |
+| LLM calls time out | Connect to the university VPN. |
+| Kicked because of the username | Another player or bot already uses the name `Agent1`. Change `MC_USERNAME`. |
+| Kicked because of a secure profile or public key | Set `enforce-secure-profile=false` in `server/server.properties`, then restart the server. |
