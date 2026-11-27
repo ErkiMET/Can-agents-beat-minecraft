@@ -10,6 +10,8 @@ const { mineflayer: mineflayerViewer } = require('prismarine-viewer');
 const OpenAI = require('openai');
 const { getRole } = require('./roles');
 const { createSkills } = require('./skills');
+const memory = require('./memory');
+const { createDashboard } = require('./dashboard');
 
 const CONFIG = {
   host: process.env.MC_HOST || 'localhost',
@@ -26,7 +28,11 @@ const CONFIG = {
   viewerPort: parseInt(process.env.VIEWER_PORT ?? '3007', 10), // 0 disables the browser viewer
   viewerDelayS: parseInt(process.env.VIEWER_START_DELAY_S ?? '10', 10), // pause before the agent starts
   viewerFirstPerson: (process.env.VIEWER_FIRST_PERSON ?? 'true').toLowerCase() !== 'false', // false = third-person orbit camera
+  dashboardPort: parseInt(process.env.DASHBOARD_PORT ?? '3008', 10), // live view + agent thoughts; 0 disables
+  dashboardLingerS: parseInt(process.env.DASHBOARD_LINGER_S ?? '60', 10), // keep the dashboard up this long after the run
   role: (process.env.ROLE || 'wood').toLowerCase().trim(), // see roles.js
+  memory: (process.env.MEMORY ?? 'on').toLowerCase() !== 'off', // learn from earlier runs (memory/<role>.json)
+  pathThinkTimeoutMs: parseInt(process.env.PATH_THINK_TIMEOUT_MS || '15000', 10), // pathfinder planning budget per path
   buildTimeoutMs: parseInt(process.env.BUILD_TIMEOUT_MS || '600000', 10), // build_house can take minutes
 };
 
@@ -179,8 +185,43 @@ const bot = mineflayer.createBot({
 bot.loadPlugin(pathfinder);
 bot.loadPlugin(collectBlock);
 
+// Live dashboard (see dashboard.js). report() mirrors what we print to the console.
+const dashboard = CONFIG.dashboardPort > 0
+  ? createDashboard(CONFIG.dashboardPort, {
+      viewerPort: CONFIG.viewerPort,
+      title: `${CONFIG.username} · role: ${CONFIG.role} · model: ${CONFIG.model}`,
+    })
+  : null;
+function report(type, data) {
+  if (dashboard) dashboard.push(type, data);
+}
+function setStatus(text) {
+  report('status', { text });
+}
+
 const skills = createSkills(bot, () => mcData, {
   withAbort: (promise, ms) => withTimeout(promise, ms, stopMovement),
+  progress: (text) => {
+    console.log(`          ${text}`);
+    report('progress', { text });
+  },
+});
+
+// Swimming reflex: the pathfinder swims while it is actually moving, but a bot that is idle (waiting for
+// the LLM, between actions) or stuck while the pathfinder "thinks" sinks and can drown. Hold jump whenever
+// we're in water and not being moved, and always when oxygen is running low.
+let floating = false;
+bot.on('physicsTick', () => {
+  if (!bot.entity) return;
+  const inWater = bot.entity.isInWater;
+  const lowOxygen = bot.oxygenLevel !== undefined && bot.oxygenLevel < 15;
+  if (inWater && (!bot.pathfinder.isMoving() || lowOxygen)) {
+    bot.setControlState('jump', true);
+    floating = true;
+  } else if (floating) {
+    if (!bot.pathfinder.isMoving()) bot.setControlState('jump', false);
+    floating = false;
+  }
 });
 
 bot.on('kicked', (reason) => {
@@ -200,6 +241,19 @@ bot.on('error', (err) => {
   disconnected = disconnected || `error: ${err.message}`;
 });
 
+// Notable events (deaths, ...) since the last step. They are shown to the LLM in the next tool result
+// and stored in the step record used for the end-of-run reflection.
+const pendingEvents = [];
+const deaths = [];
+const DEATH_RE = /drowned|was slain|was shot|fell|burned|blew up|died|suffocated|starved|tried to swim|hit the ground|went up in flames|was killed|was blown up|froze/;
+bot.on('messagestr', (msg) => {
+  if (msg.startsWith(`${CONFIG.username} `) && DEATH_RE.test(msg)) {
+    const cause = msg.slice(CONFIG.username.length + 1);
+    deaths.push({ cause, time: new Date().toISOString() });
+    pendingEvents.push(`You died (${cause}) and dropped your whole inventory; you respawned at the world spawn.`);
+  }
+});
+
 bot.on('end', (reason) => {
   console.error(`[bot] Disconnected (${reason}).`);
   disconnected = disconnected || `disconnected: ${reason}`;
@@ -211,7 +265,10 @@ bot.once('spawn', async () => {
   mcData = require('minecraft-data')(bot.version);
   const movements = new Movements(bot);
   movements.canDig = true;
+  movements.liquidCost = 5; // prefer land routes; walking through water risks drowning
   bot.pathfinder.setMovements(movements);
+  // Default is 5 s, which fails with "Took to long to decide path to goal!" in hilly terrain or for logs high in trees.
+  bot.pathfinder.thinkTimeout = CONFIG.pathThinkTimeoutMs;
 
   console.log(`[bot] Spawned as ${bot.username} on ${CONFIG.host}:${CONFIG.port} (MC ${bot.version}).`);
 
@@ -220,6 +277,7 @@ bot.once('spawn', async () => {
       // 3D view of the world around the bot, in the browser (no Minecraft client needed).
       mineflayerViewer(bot, { port: CONFIG.viewerPort, firstPerson: CONFIG.viewerFirstPerson });
       console.log(`[viewer] Watch the bot at http://localhost:${CONFIG.viewerPort}`);
+      if (dashboard) console.log(`[dashboard] Live view + agent thoughts at http://localhost:${CONFIG.dashboardPort}`);
       if (CONFIG.viewerDelayS > 0) {
         console.log(`[viewer] Starting the agent in ${CONFIG.viewerDelayS}s so you can open the page...`);
         await new Promise((r) => setTimeout(r, CONFIG.viewerDelayS * 1000));
@@ -244,6 +302,11 @@ bot.once('spawn', async () => {
     exitCode = 1;
   }
   bot.quit();
+  if (dashboard && CONFIG.dashboardLingerS > 0) {
+    setStatus(`Run finished. Dashboard closes in ${CONFIG.dashboardLingerS}s.`);
+    console.log(`[dashboard] Staying up ${CONFIG.dashboardLingerS}s so you can read it (DASHBOARD_LINGER_S).`);
+    await new Promise((r) => setTimeout(r, CONFIG.dashboardLingerS * 1000));
+  }
   setTimeout(() => process.exit(exitCode), 500);
 });
 
@@ -290,6 +353,8 @@ function buildObservation() {
     nearest_logs: nearestLogs,
     time_of_day: bot.time.timeOfDay, // 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
     is_day: bot.time.isDay,
+    in_water: Boolean(bot.entity.isInWater),
+    oxygen: bot.oxygenLevel, // 20 = full; drowning damage starts at 0
     ...(ROLE.name === 'house' ? skills.observationExtras() : {}),
   };
 }
@@ -416,8 +481,14 @@ async function runAgent() {
   let stepsUsed = 0;
   let endReason = 'step limit reached';
 
-  logLine({ type: 'run_start', timestamp: new Date().toISOString(), config: CONFIG, goal: GOAL, system: SYSTEM_PROMPT, tools: TOOLS });
+  const mem = CONFIG.memory ? memory.loadMemory(ROLE.name) : { lessons: [], runs: [] };
+  const systemPrompt = SYSTEM_PROMPT + (CONFIG.memory ? memory.formatForPrompt(mem) : '');
+  const stepRecords = []; // compact per-step record for the end-of-run reflection
+
+  logLine({ type: 'run_start', timestamp: new Date().toISOString(), config: CONFIG, goal: GOAL, system: systemPrompt, tools: TOOLS, memory_lessons: mem.lessons });
+  if (mem.lessons.length) console.log(`[memory] Using ${mem.lessons.length} lessons from ${mem.runs.length} earlier run(s).`);
   console.log(`[agent] Role: ${ROLE.name}. Goal: ${GOAL}. Model: ${CONFIG.model}. Log: ${LOG_FILE}`);
+  report('info', { text: `Goal: ${GOAL}${mem.lessons.length ? `\nUsing ${mem.lessons.length} lessons from earlier runs:\n- ${mem.lessons.join('\n- ')}` : ''}` });
 
   const messages = [];
   let observation = buildObservation();
@@ -438,10 +509,11 @@ async function runAgent() {
       max_tokens: CONFIG.maxTokens, // reasoning tokens count toward this
       tools: TOOLS,
       tool_choice: 'auto',
-      messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+      messages: [{ role: 'system', content: systemPrompt }, ...messages],
     };
-    const promptSnapshot = JSON.parse(JSON.stringify({ system: SYSTEM_PROMPT, messages }));
+    const promptSnapshot = JSON.parse(JSON.stringify({ system: systemPrompt, messages }));
 
+    setStatus(`Step ${step}: thinking...`);
     const llmStart = Date.now();
     let response;
     try {
@@ -449,6 +521,7 @@ async function runAgent() {
     } catch (err) {
       const msg = err instanceof OpenAI.APIError ? `${err.status} ${err.message}` : err.message;
       console.error(`[agent] LLM call failed: ${msg}`);
+      report('error', { step, text: `LLM call failed: ${msg}` });
       logLine({ type: 'step', step, timestamp: new Date().toISOString(), observation, prompt: promptSnapshot, llm_error: msg, logs_in_inventory: countLogs() });
       endReason = `LLM error: ${msg}`;
       break;
@@ -469,6 +542,13 @@ async function runAgent() {
       ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
     });
     const toolCall = toolCalls[0];
+
+    // Chain of thought: reasoning models on vLLM return it as message.reasoning / reasoning_content.
+    const thought = message.reasoning || message.reasoning_content || message.content || '';
+    if (thought) {
+      console.log(`[step ${step}] thought (${(llmLatencyMs / 1000).toFixed(1)}s): ${thought.replace(/\s+/g, ' ').slice(0, 300)}`);
+      report('thought', { step, text: `${thought.trim()}\n(${(llmLatencyMs / 1000).toFixed(1)}s)` });
+    }
 
     let action = null;
     let result = null;
@@ -501,6 +581,8 @@ async function runAgent() {
 
       if (!error) {
         console.log(`[step ${step}] ${toolName} ${JSON.stringify(args)} — ${reasoning || ''}`);
+        report('action', { step, text: `${toolName} ${JSON.stringify(args)}${reasoning ? `\n“${reasoning}”` : ''}` });
+        setStatus(`Step ${step}: running ${toolName}...`);
         safeChat(`[${step}] ${toolName} ${JSON.stringify(args)} - ${reasoning || ''}`);
 
         const actionStart = Date.now();
@@ -511,6 +593,7 @@ async function runAgent() {
         }
         actionDurationMs = Date.now() - actionStart;
       }
+      report(error ? 'error' : 'result', { step, text: error ? `ERROR: ${error}` : String(result).slice(0, 1000) });
       if (error) console.log(`[step ${step}]   error: ${error}`);
       else console.log(`[step ${step}]   result: ${String(result).slice(0, 200)}`);
 
@@ -520,10 +603,11 @@ async function runAgent() {
       }
 
       const next = disconnected ? null : buildObservation();
+      const eventText = pendingEvents.length ? `\n\nEVENTS: ${pendingEvents.join(' ')}` : '';
       messages.push({
         role: 'tool',
         tool_call_id: toolCall.id,
-        content: `${error ? `ERROR: ${error}` : result}\n\nObservation:\n${JSON.stringify(next, null, 2)}`,
+        content: `${error ? `ERROR: ${error}` : result}${eventText}\n\nObservation:\n${JSON.stringify(next, null, 2)}`,
       });
       // Every tool call needs a reply; extra parallel calls are not executed.
       for (const extra of toolCalls.slice(1)) {
@@ -552,6 +636,13 @@ async function runAgent() {
       logs_in_inventory: disconnected ? null : countLogs(),
     });
 
+    const events = pendingEvents.splice(0);
+    events.forEach((e) => {
+      console.log(`[step ${step}]   event: ${e}`);
+      report('event', { step, text: e });
+    });
+    stepRecords.push({ step, tool: action?.tool, args: action?.input, result, error, events });
+
     if (stop) break;
     if (!disconnected) observation = buildObservation();
   }
@@ -572,9 +663,41 @@ async function runAgent() {
     log_file: LOG_FILE,
     role: ROLE.name,
     ...(ROLE.name === 'house' ? { house: disconnected ? null : skills.houseStatus() } : {}),
+    deaths: deaths.length,
   };
+
+  // Reflect on the run and update the role's lessons for next time.
+  if (CONFIG.memory) {
+    try {
+      console.log('[memory] Reflecting on this run...');
+      setStatus('Reflecting on this run (writing lessons)...');
+      const r = await memory.reflect(client, CONFIG.model, { goal: GOAL, tools: ROLE.tools, stepRecords, summary, deaths, lessons: mem.lessons });
+      mem.lessons = r.lessons;
+      mem.runs.push({
+        date: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        model: CONFIG.model,
+        success: summary.success,
+        steps_used: summary.steps_used,
+        end_reason: summary.end_reason,
+        deaths: deaths.length,
+        biggest_mistake: r.biggest_mistake,
+        log_file: path.basename(LOG_FILE),
+      });
+      memory.saveMemory(ROLE.name, mem);
+      summary.lessons = r.lessons;
+      summary.biggest_mistake = r.biggest_mistake;
+      console.log(`[memory] Saved ${r.lessons.length} lessons to memory/${ROLE.name}.md`);
+      report('info', { text: `Lessons for next run:\n- ${r.lessons.join('\n- ')}${r.biggest_mistake ? `\nBiggest mistake: ${r.biggest_mistake}` : ''}` });
+    } catch (err) {
+      console.error(`[memory] Reflection failed: ${err.message}`);
+      summary.reflection_error = err.message;
+    }
+  }
   logLine({ type: 'summary', timestamp: new Date().toISOString(), ...summary });
 
+  report('summary', {
+    text: `${summary.success ? 'SUCCESS' : 'FAILED'}: ${summary.end_reason}\nSteps: ${summary.steps_used}, deaths: ${summary.deaths}, tokens: ${summary.total_tokens}, time: ${summary.total_time_s}s`,
+  });
   console.log('\n===== RUN SUMMARY =====');
   for (const [k, v] of Object.entries(summary)) console.log(`${k.padEnd(18)} ${v && typeof v === 'object' ? JSON.stringify(v) : v}`);
   safeChat(summary.success ? (ROLE.name === 'house' ? 'Done! The house is built with a bed inside.' : `Done! I have ${logs} logs.`) : `Stopping: ${endReason}`);

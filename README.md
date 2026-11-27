@@ -71,12 +71,20 @@ npm start
 When the bot starts, it prints:
 
 ```
-[viewer] Watch the bot at http://localhost:3007
+[dashboard] Live view + agent thoughts at http://localhost:3008
 ```
 
-Open that address in your browser. You'll see the world through the bot's eyes. The bot waits 10 seconds before it starts, so you have time to open the page.
+Open **http://localhost:3008** in your browser. On the left you see the world through the bot's eyes. On the right, live:
 
-You can also follow the bot in the terminal. Each step prints the action the bot chose and the reason it gave, and the bot posts the same thing in the in-game chat.
+- **What it's doing right now**: thinking, or running an action, with a timer. The timer turns red after 90 s, which usually means the bot is stuck.
+- **Its chain of thought**: the model's reasoning before each action.
+- **Each action and its result or error**, and progress updates from long actions, for example `explore north: 48/100 blocks` or `build: 20/38 blocks placed`.
+- **Events**, such as the bot dying.
+- **The run summary and the lessons** it learned, at the end.
+
+The bot waits 10 seconds before it starts, so you have time to open the page. After the run, the dashboard stays up for 60 seconds so you can read the summary.
+
+If you only want the 3D view, it's at http://localhost:3007.
 
 **Joining the world yourself (optional):**
 1. In the Minecraft Launcher, start version 1.20.4.
@@ -96,6 +104,8 @@ The most useful ones:
 | `VIEWER_PORT` | Browser viewer port (default 3007). Set it to `0` to turn the viewer off. |
 | `VIEWER_FIRST_PERSON` | `true` shows the bot's view; `false` gives a camera you can rotate. |
 | `VIEWER_START_DELAY_S` | Seconds to wait before the bot starts (default 10) |
+| `DASHBOARD_PORT` | Live dashboard port (default 3008). Set it to `0` to turn it off. |
+| `MEMORY` | `on` = learn from earlier runs, `off` = start fresh every run (see section 6) |
 
 **To try the house task**, set `ROLE=house` in `.env` and run `npm start`.
 
@@ -106,7 +116,28 @@ The bot then has to do this itself:
 4. Craft a bed.
 5. Build the house. The house is 4x4, with 2-high walls, a flat roof, a doorway, and the bed inside.
 
-## 6. Results
+## 6. Learning from past runs
+
+The agent keeps a journal and learns from its mistakes.
+
+**What happens during a run:** if something important happens, such as the bot dying, the agent is told immediately. For example: "You died (drowned) and dropped your whole inventory".
+
+**After each run:** the agent reviews everything it did and writes down:
+- a short list of **lessons**, for example "Do not start long explore actions near water"
+- the **biggest mistake** of the run
+
+**On the next run:** the lessons are added to its instructions, so it can avoid the same mistakes.
+
+You can read the journal yourself in `memory/wood.md` or `memory/house.md`. It contains the current lessons and the history of every run (success, steps, deaths, and the biggest mistake).
+
+| To... | Do this |
+|---|---|
+| Make the agent forget everything | Delete the files in `memory/` |
+| Run without memory (fair model comparisons) | Set `MEMORY=off` in `.env` |
+
+Each role (`wood`, `house`) has its own memory.
+
+## 7. Results
 
 Every run saves a log file in `logs/` (`run_<time>.jsonl`), with one line per step. It records:
 - what the bot saw

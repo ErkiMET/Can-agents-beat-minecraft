@@ -21,6 +21,7 @@ User-facing setup is in README.md.
 
 - `agent.js`: config, bot setup, the browser viewer, low-level actions (`collect_block`, `move_to`, `look_around`), the LLM loop and logging.
 - `roles.js`: `getRole(name, cfg)` returns the role's goal, system prompt, allowed tool names and `defaultMaxSteps`. `MAX_STEPS` in `.env` overrides that default; leave it empty to use the role's value.
+- `memory.js`: memory across runs, per role. `loadMemory`, `formatForPrompt` (appended to the system prompt), `reflect` (one extra LLM call after the run, which returns updated lessons plus the biggest mistake) and `saveMemory`, which writes `memory/<role>.json` for the agent and `memory/<role>.md` as a readable journal. `MEMORY=off` disables it. Memory changes the prompt, so model comparisons should use `MEMORY=off` or the same memory state for every model.
 - `skills.js`: `createSkills(bot, getMcData, { withAbort })` returns the higher-level skills used by the house role: `craftItem`, `hunt`, `explore`, `buildHouse`, `houseStatus`, `houseComplete` and `observationExtras`.
 
 ## Architecture
@@ -29,11 +30,19 @@ User-facing setup is in README.md.
 - **Tools** are defined once in `TOOL_DEFS` and filtered by `ROLE.tools` into the OpenAI function format in `TOOLS`. `executeAction` also rejects tools the role doesn't allow. Each tool schema has a required `reasoning` field, which is echoed to in-game chat.
 - **History**: the conversation is kept across steps. Each tool result contains the action result or error plus a fresh observation, so the model can recover from failures. The assistant message is appended with only `content` and `tool_calls`; reasoning fields are dropped. For the house role, the observation also includes `observationExtras()`: planks, wool, beds, the nearest crafting table, the nearest sheep and the house status.
 - **Timeouts and cancellation**: `collect_block`, `move_to` and `craft_item` use `withTimeout`, which on timeout stops the pathfinder and cancels the collectblock task. `withTimeout` does not stop the underlying promise, so long skills (`hunt`, `explore`, `build_house`) run through `runAbortable`. It passes an `isAborted()` callback that the skill checks in its loops. `build_house` has its own `BUILD_TIMEOUT_MS`, default 10 min.
+- **Swimming reflex**: a `physicsTick` handler holds jump whenever the bot is in water and the pathfinder isn't actually moving it, and always when oxygen is below 15. Without it, the bot drowned twice in the first house run while idle or stuck. `liquidCost = 5` makes paths prefer land. The observation includes `in_water` and `oxygen` (20 = full).
+- **Events**: a `messagestr` listener detects death messages for `MC_USERNAME`. Pending events are added to the next tool result as `EVENTS: ...`, so the model learns about them during the run. They are also kept in `stepRecords`, which feed the reflection.
 - **Success** is decided by `goalReached()`: the log count for `wood`, `skills.houseComplete()` for `house`.
 - **Viewer**: on spawn, `prismarine-viewer` serves a 3D browser view at `http://localhost:VIEWER_PORT` (default 3007; `0` disables it).
   - It's first person by default; `VIEWER_FIRST_PERSON=false` switches to a third-person orbit camera.
   - The agent then waits `VIEWER_START_DELAY_S` (default 10) before its first step.
   - The viewer needs the `canvas` package, and it closes when the process exits.
+- **Dashboard** (`dashboard.js`): a plain `http` server with Server-Sent Events on `DASHBOARD_PORT` (default 3008; `0` disables it). The page embeds the viewer in an iframe, next to a live feed.
+  - `report(type, {text, step})` and `setStatus(text)` in `agent.js` push to it.
+  - Feed types: `status`, `thought`, `action`, `result`, `error`, `event`, `progress`, `info`, `summary`.
+  - The chain of thought comes from `message.reasoning` or `message.reasoning_content`, which vLLM's reasoning parsers return, falling back to `content`.
+  - Skills report progress through the `progress` callback passed to `createSkills`. Inside `buildHouse` the callback is aliased `reportProgress`, because the loop has a local `progress` flag.
+  - After the run, the process stays alive `DASHBOARD_LINGER_S` (default 60) before exiting.
 - **`safeChat`** truncates messages and strips a leading `/`, so the LLM can't run server commands.
 
 ## Mineflayer gotchas (learned in testing)
@@ -45,11 +54,16 @@ User-facing setup is in README.md.
   - Then the walls and roof go up in passes; each block needs a solid neighbour to be placed against.
   - While building, the bot uses `Movements` with `canDig = false` and no scaffolding blocks, so it never digs through or builds into its own walls. It stands on spots two blocks outside the walls.
   - `houseOrigin` persists, so calling `build_house` again resumes the same house.
+- **The pathfinder can "finish" a goal without moving.** `explore` therefore counts a leg that failed or moved under 3 blocks as stuck, and stops after 2 stuck legs in a row. Before that change, it looped until its 3-minute timeout.
+- **The pathfinder gives up after 5 s of planning by default** ("Took to long to decide path to goal!"), which happens near spawn in hilly terrain. `bot.pathfinder.thinkTimeout` is set from `PATH_THINK_TIMEOUT_MS` (default 15000).
+- **A respawn teleports the bot.** `explore` watches the `death` event and stops with an error, instead of counting the teleport as distance walked.
+- **The server runs on `difficulty=peaceful`** for now. At night on easy, the bot died to a creeper while exploring for sheep without any gear. Switch back to `easy` for full survival experiments.
 - **Sheep may be missing.** Some areas have no sheep; the test world near spawn had only cows and chickens. That's why `hunt` lists the mobs it can see and the role has an `explore` tool.
 
 ## Logs
 
 **Logs are the analysis output.** Each run writes `logs/run_<ts>.jsonl` with `type` set to `run_start`, `step` or `summary`.
 - Keep this schema stable. If you add fields, append them rather than renaming existing ones.
-- The summary already appends `role`, and `house` for the house role.
+- The summary already appends `role`, `house` (house role only), `deaths`, `lessons`, `biggest_mistake` and `reflection_error`.
+- `run_start` appends `memory_lessons`. Its `system` field holds the full prompt, memory included.
 - `logs_in_inventory` is kept for every role.

@@ -34,8 +34,15 @@ function houseLayout(o) {
 
 const HOUSE_BLOCKS = houseLayout(new Vec3(0, 0, 0)).walls.length + HOUSE_SIZE * HOUSE_SIZE; // 22 + 16 = 38
 
-function createSkills(bot, getMcData, { withAbort }) {
+function createSkills(bot, getMcData, { withAbort, progress = () => {} }) {
+  const reportProgress = progress;
   let houseOrigin = null; // set once a site has been chosen, so build_house can resume
+  let disconnected = false;
+  bot.once('end', () => { disconnected = true; });
+  let deathCount = 0; // a respawn teleports the bot, so movement-based skills must stop on death
+  bot.on('death', () => { deathCount++; });
+  // Long skills check this in their loops: stop on timeout (isAborted) or when the bot leaves the server.
+  const shouldStop = (isAborted) => disconnected || isAborted();
 
   const isSolid = (b) => Boolean(b && b.boundingBox === 'block');
   const isClear = (b) =>
@@ -49,6 +56,7 @@ function createSkills(bot, getMcData, { withAbort }) {
     const m = new Movements(bot);
     m.canDig = false; // never dig through our own walls
     m.scafoldingBlocks = []; // never place planks/dirt as scaffolding
+    m.liquidCost = 5; // prefer land routes
     return m;
   }
 
@@ -236,17 +244,30 @@ function createSkills(bot, getMcData, { withAbort }) {
     const seen = () => lookFor && bot.nearestEntity((e) => e.name === lookFor && e.position.distanceTo(bot.entity.position) < 48);
     let walked = 0;
     let stuck = 0;
-    while (walked < total && !seen()) {
-      if (isAborted()) throw new Error('aborted');
+    const deathsAtStart = deathCount;
+    // Stop within 3 blocks of the target distance: the last few blocks can't count as "progress".
+    while (total - walked > 3 && !seen()) {
+      if (deathCount !== deathsAtStart) throw new Error(`Died while exploring after ${walked} blocks ${direction}. You respawned at the world spawn without your items.`);
+      if (shouldStop(isAborted)) throw new Error(disconnected ? 'bot disconnected' : 'aborted');
       const p = bot.entity.position;
       const leg = Math.min(24, total - walked);
+      let legError = null;
       try {
         await gotoGoal(new goals.GoalNearXZ(p.x + dir[0] * leg, p.z + dir[1] * leg, 3), 30000);
-      } catch {
-        if (++stuck >= 2) break; // blocked (water, cliff...): report how far we got
+      } catch (err) {
+        legError = err.message;
       }
+      const before = walked;
       walked = Math.round(Math.hypot(bot.entity.position.x - start.x, bot.entity.position.z - start.z));
+      progress(`explore ${direction}: ${walked}/${total} blocks${legError ? ` (path problem: ${legError})` : ''}`);
+      // A leg that failed or barely moved counts as stuck (the pathfinder can "finish" without moving).
+      if (legError || walked - before < 3) {
+        if (++stuck >= 2) break; // blocked (water, cliff...): report how far we got
+      } else {
+        stuck = 0;
+      }
     }
+    if (deathCount !== deathsAtStart) throw new Error(`Died while exploring ${direction}. You respawned at the world spawn without your items.`);
     const here = bot.entity.position.floored();
     const found = seen();
     return (
@@ -262,11 +283,12 @@ function createSkills(bot, getMcData, { withAbort }) {
       throw new Error(`No ${mobName} within 48 blocks. Mobs visible: ${describeMobs()}. Use explore(direction, distance, "${mobName}") to search further.`);
     }
     const deathPos = target.position.clone();
+    progress(`hunt: chasing ${mobName} ${Math.round(target.position.distanceTo(bot.entity.position))} blocks away`);
     bot.pathfinder.setGoal(new goals.GoalFollow(target, 1.5), true);
     let lastHit = 0;
     try {
       while (target.isValid) {
-        if (isAborted()) throw new Error('aborted');
+        if (shouldStop(isAborted)) throw new Error(disconnected ? 'bot disconnected' : 'aborted');
         deathPos.update(target.position);
         const d = target.position.distanceTo(bot.entity.position);
         if (d <= 3 && Date.now() - lastHit > 650) {
@@ -302,6 +324,7 @@ function createSkills(bot, getMcData, { withAbort }) {
     for (let i = 0; i < n; i++) {
       try {
         await huntOnce(name, isAborted);
+        progress(`hunt: killed ${name} ${i + 1}/${n}, wool now ${countItems((x) => x.endsWith('_wool'))}`);
         killed++;
       } catch (err) {
         if (killed === 0) throw err;
@@ -447,11 +470,16 @@ function createSkills(bot, getMcData, { withAbort }) {
       const site = findSite();
       if (!site) throw new Error('No flat, clear 4x4 spot within 12 blocks. move_to a flatter, open area and try again.');
       houseOrigin = site;
+      progress(`build: chose site at (${site.x}, ${site.y}, ${site.z})`);
     }
     const mainMovements = bot.pathfinder.movements;
     bot.pathfinder.setMovements(buildMovements());
     try {
-      if (!bedPlaced()) await placeBed();
+      if (!bedPlaced()) {
+        progress('build: placing the bed');
+        await placeBed();
+        progress('build: bed placed');
+      }
       const { walls, roof } = houseLayout(houseOrigin);
       let todo = [...walls, ...roof].filter((p) => !isSolid(bot.blockAt(p)));
       const missingPlanks = todo.length - planksCount();
@@ -460,7 +488,7 @@ function createSkills(bot, getMcData, { withAbort }) {
       while (todo.length) {
         let progress = false;
         for (const p of todo) {
-          if (isAborted()) throw new Error('aborted');
+          if (shouldStop(isAborted)) throw new Error(disconnected ? 'bot disconnected' : 'aborted');
           let placed = null;
           try {
             placed = await placePlankAt(p);
@@ -470,6 +498,8 @@ function createSkills(bot, getMcData, { withAbort }) {
           }
           if (placed !== null) progress = true;
         }
+        const left = todo.filter((q) => !isSolid(bot.blockAt(q))).length;
+        reportProgress(`build: ${HOUSE_BLOCKS - left}/${HOUSE_BLOCKS} blocks placed`);
         const remaining = todo.filter((p) => !isSolid(bot.blockAt(p)));
         if (!progress || remaining.length === todo.length) {
           throw new Error(`Building stalled with ${remaining.length} blocks missing. Call build_house again to retry.`);
