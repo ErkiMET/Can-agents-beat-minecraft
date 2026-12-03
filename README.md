@@ -122,13 +122,16 @@ The agent keeps a journal and learns from its mistakes.
 
 **What happens during a run:** if something important happens, such as the bot dying, the agent is told immediately. For example: "You died (drowned) and dropped your whole inventory".
 
-**After each run:** the agent reviews everything it did and writes down:
-- a short list of **lessons**, for example "Do not start long explore actions near water"
-- the **biggest mistake** of the run
+**After each run:** the agent reviews everything it did. Its memory is organised by **problem**, such as "no sheep near spawn" or "drowns while idle". For each problem it:
+- **checks** whether the fix it used this run worked, by comparing it with the prediction it wrote earlier. The verdict is helped, no effect, hurt, or didn't come up.
+- **adds or revises fixes**, for example "If hunt lists no sheep, call explore once, then hunt". Each fix comes with why it was written and a checkable **prediction**, such as "wool collected by step 15".
+- writes down the **biggest mistake** of the run.
 
-**On the next run:** the lessons are added to its instructions, so it can avoid the same mistakes.
+Fixes that made things worse are kept as "don't repeat this". Every fix records which model wrote it and which run tested it. This idea comes from the paper "Self-Improvement Memory Enables Continual Recursive Self-Improvement" (arXiv 2611.18856).
 
-You can read the journal yourself in `memory/wood.md` or `memory/house.md`. It contains the current lessons and the history of every run (success, steps, deaths, and the biggest mistake).
+**On the next run:** each open problem's current fix, its track record, and the fixes that failed are added to the agent's instructions.
+
+You can read the journal yourself in `memory/wood.md` or `memory/house.md`. It contains the current fixes, every problem with its full attempt history, and the history of every run (success, steps, deaths, and the biggest mistake). An old memory file with a flat list of lessons is converted automatically.
 
 | To... | Do this |
 |---|---|

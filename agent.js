@@ -481,7 +481,7 @@ async function runAgent() {
   let stepsUsed = 0;
   let endReason = 'step limit reached';
 
-  const mem = CONFIG.memory ? memory.loadMemory(ROLE.name) : { lessons: [], runs: [] };
+  const mem = CONFIG.memory ? memory.loadMemory(ROLE.name) : { problems: [], lessons: [], runs: [] };
   const systemPrompt = SYSTEM_PROMPT + (CONFIG.memory ? memory.formatForPrompt(mem) : '');
   const stepRecords = []; // compact per-step record for the end-of-run reflection
 
@@ -671,10 +671,13 @@ async function runAgent() {
     try {
       console.log('[memory] Reflecting on this run...');
       setStatus('Reflecting on this run (writing lessons)...');
-      const r = await memory.reflect(client, CONFIG.model, { goal: GOAL, tools: ROLE.tools, stepRecords, summary, deaths, lessons: mem.lessons });
+      const date = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const provenance = { model: CONFIG.model, role: ROLE.name, run: path.basename(LOG_FILE), date };
+      const r = await memory.reflect(client, CONFIG.model, { goal: GOAL, tools: ROLE.tools, stepRecords, summary, deaths, mem, provenance });
+      mem.problems = r.problems;
       mem.lessons = r.lessons;
       mem.runs.push({
-        date: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        date,
         model: CONFIG.model,
         success: summary.success,
         steps_used: summary.steps_used,
@@ -686,7 +689,10 @@ async function runAgent() {
       memory.saveMemory(ROLE.name, mem);
       summary.lessons = r.lessons;
       summary.biggest_mistake = r.biggest_mistake;
-      console.log(`[memory] Saved ${r.lessons.length} lessons to memory/${ROLE.name}.md`);
+      summary.memory_problems = r.problems;
+      summary.memory_changes = r.changes;
+      const c = r.changes;
+      console.log(`[memory] Graded ${c.checked} fixes, added ${c.added} (${c.new_problems} new problems), resolved ${c.resolved}. Saved to memory/${ROLE.name}.md`);
       report('info', { text: `Lessons for next run:\n- ${r.lessons.join('\n- ')}${r.biggest_mistake ? `\nBiggest mistake: ${r.biggest_mistake}` : ''}` });
     } catch (err) {
       console.error(`[memory] Reflection failed: ${err.message}`);

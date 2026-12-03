@@ -21,7 +21,12 @@ User-facing setup is in README.md.
 
 - `agent.js`: config, bot setup, the browser viewer, low-level actions (`collect_block`, `move_to`, `look_around`), the LLM loop and logging.
 - `roles.js`: `getRole(name, cfg)` returns the role's goal, system prompt, allowed tool names and `defaultMaxSteps`. `MAX_STEPS` in `.env` overrides that default; leave it empty to use the role's value.
-- `memory.js`: memory across runs, per role. `loadMemory`, `formatForPrompt` (appended to the system prompt), `reflect` (one extra LLM call after the run, which returns updated lessons plus the biggest mistake) and `saveMemory`, which writes `memory/<role>.json` for the agent and `memory/<role>.md` as a readable journal. `MEMORY=off` disables it. Memory changes the prompt, so model comparisons should use `MEMORY=off` or the same memory state for every model.
+- `memory.js`: memory across runs, per role, structured like Self-Improvement Memory (SIM, arXiv 2611.18856). Lessons are grouped by recurring **problem** (root cause). Each problem has fix **attempts** with `lesson`, `rationale`, `predicted`, provenance (`model`, `role`, `run`, `date`) and `checks`, which are the observed outcome of every later run that used the fix, with a verdict of `helped`, `no_effect`, `hurt` or `not_applicable`.
+  - The active fix is the newest attempt whose latest verdict isn't `hurt`.
+  - `loadMemory` migrates the old v1 `{lessons}` file.
+  - `formatForPrompt` is appended to the system prompt. It shows up to 8 open problems, each with its active fix, that fix's track record, and the failed fixes not to repeat.
+  - `reflect` is one extra LLM call after the run. It grades the active fixes, adds or revises fixes (problems with the same root-cause text are merged), resolves problems and names the biggest mistake.
+  - `saveMemory` writes `memory/<role>.json` for the agent and `memory/<role>.md` as a readable journal. `MEMORY=off` disables it. Memory changes the prompt, so model comparisons should use `MEMORY=off` or the same memory state for every model.
 - `skills.js`: `createSkills(bot, getMcData, { withAbort })` returns the higher-level skills used by the house role: `craftItem`, `hunt`, `explore`, `buildHouse`, `houseStatus`, `houseComplete` and `observationExtras`.
 
 ## Architecture
@@ -64,6 +69,6 @@ User-facing setup is in README.md.
 
 **Logs are the analysis output.** Each run writes `logs/run_<ts>.jsonl` with `type` set to `run_start`, `step` or `summary`.
 - Keep this schema stable. If you add fields, append them rather than renaming existing ones.
-- The summary already appends `role`, `house` (house role only), `deaths`, `lessons`, `biggest_mistake` and `reflection_error`.
+- The summary already appends `role`, `house` (house role only), `deaths`, `lessons` (the active fixes), `biggest_mistake`, `memory_problems` (the full SIM snapshot), `memory_changes` and `reflection_error`.
 - `run_start` appends `memory_lessons`. Its `system` field holds the full prompt, memory included.
 - `logs_in_inventory` is kept for every role.
