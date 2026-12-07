@@ -74,7 +74,7 @@ An operator SHALL be able to join the running world with a Minecraft Java client
 
 #### Scenario: Operator joins
 - **WHEN** a whitelisted operator account joins the server during a run
-- **THEN** the runtime puts it in spectator mode over RCON before it can interact with the world, and the operator can follow a bot with `/spectate`
+- **THEN** the runtime puts it in spectator mode over RCON as soon as the server log shows the join, normally within a second, and the operator can follow a bot with `/spectate`. Operators are expected not to act during this short window.
 
 #### Scenario: Unknown account
 - **WHEN** an account that is not on the whitelist tries to join

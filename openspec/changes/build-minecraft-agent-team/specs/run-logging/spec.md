@@ -7,7 +7,7 @@ Records everything the agents intend, do and say during a run, scores the run's 
 ## ADDED Requirements
 
 ### Requirement: Structured run log
-Every run SHALL write one append-only structured log of timestamped records with a type field. It covers run start (configuration, roles, mine-ai-mcp commit, model, SIM snapshot), player intents, tool calls and results, public chat (including chat filtered out before reaching the agents), admin whispers, game events such as deaths and advancements, bot positions and explored areas for the world view, and the run summary.
+Every run SHALL write one append-only structured log of timestamped records with a type field. It covers run start, player intents, tool calls and results, public chat (including chat filtered out before reaching the agents), admin whispers, game events such as deaths and advancements, bot positions and explored areas for the world view, and the run summary.
 
 #### Scenario: Action is traceable
 - **WHEN** a player takes an action
@@ -16,6 +16,17 @@ Every run SHALL write one append-only structured log of timestamped records with
 #### Scenario: Schema stability
 - **WHEN** new fields are added to log records
 - **THEN** existing field names and meanings are unchanged so earlier runs remain comparable
+
+### Requirement: Run configuration and LLM usage are recorded
+The run start record SHALL hold the configuration, roles, mine-ai-mcp commit, model with its sampling parameters (such as temperature) and the SIM snapshot. Every LLM request SHALL be logged with its agent, latency, token counts, and any error and retry.
+
+#### Scenario: Comparing runs
+- **WHEN** two runs are compared for the report
+- **THEN** both runs' start records show the model, temperature and harness they used
+
+#### Scenario: Failed LLM request
+- **WHEN** an LLM request fails and is retried
+- **THEN** the log holds a record of the failure and the retry, with the agent that made it
 
 ### Requirement: Live view of the run
 While a run is in progress, an operator SHALL be able to follow each player's intents, actions and results, the public chat and the admin's whispers as they happen.
@@ -49,7 +60,15 @@ The run SHALL be scored on the ladder below, recording for each step the time fi
 - **THEN** the summary reports the highest ladder step reached and the time to each reached step
 
 ### Requirement: Progress is verified, not claimed
-Ladder steps, deaths and the dragon kill SHALL be determined from verifiable game evidence, such as the server log, advancements or observed inventories. An agent's chat or intent alone never counts as evidence.
+Ladder steps, deaths and the dragon kill SHALL be determined from verifiable server-side game evidence: advancements in the server log, the server's per-player statistics (items crafted and picked up), RCON queries and observed inventories. Every one of the 13 steps SHALL have at least one defined evidence source. An agent's chat or intent alone never counts as evidence.
+
+#### Scenario: Item used up between snapshots
+- **WHEN** a player crafts eyes of ender and throws them before the next inventory snapshot
+- **THEN** the step "eyes of ender" is still recorded, from the server's crafted-items statistic
+
+#### Scenario: Ten crystals
+- **WHEN** players are in the End and an RCON query finds no end crystals left
+- **THEN** the step "ten crystals" is recorded with the time of that query
 
 #### Scenario: False claim
 - **WHEN** a player announces in chat that it has crafted eyes of ender, but no game evidence shows it
@@ -61,7 +80,7 @@ Ladder steps, deaths and the dragon kill SHALL be determined from verifiable gam
 
 ### Requirement: Run summary
 At the end of every run, including runs that are interrupted or time-boxed, the system SHALL write a summary with:
-- duration
+- duration and end reason (time-box, dragon killed, interrupted, LLM unavailable)
 - highest ladder step and time to each step
 - deaths by cause and by player
 - failed tool calls by error
@@ -78,8 +97,15 @@ At the end of every run, including runs that are interrupted or time-boxed, the 
 - **WHEN** the operator stops a run early
 - **THEN** a summary is still written, and it marks the run as interrupted
 
+### Requirement: Summary reports operational health
+The run summary SHALL also report LLM usage per agent (requests, tokens, mean latency, errors and retries) and the number of bot disconnects and host restarts.
+
+#### Scenario: Unstable run
+- **WHEN** one bot was disconnected twice and Lehmus returned errors during a run
+- **THEN** the summary shows two disconnects for that bot and the LLM error and retry counts per agent
+
 ### Requirement: Logs contain no secrets
-Run logs and summaries SHALL NOT contain the Lehmus API key or other credentials.
+Run logs and summaries SHALL NOT contain the Lehmus API key, the RCON password or other credentials.
 
 #### Scenario: Error with request details
 - **WHEN** an LLM request fails and its error is logged

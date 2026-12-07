@@ -43,14 +43,21 @@ The admin SHALL be able to act only by whispering a single-line message of at mo
 ### Requirement: Role drift is corrected
 When a player has spent a sustained period on work outside its role, the admin SHALL whisper that player a correction naming its role and what to do next. A short detour does not count as drift, for example fleeing danger, answering a teammate's request or a shared end-game task.
 
-#### Scenario: Sustained drift
-- **GIVEN** the Portal-Nether player's recent intents have been about farming food for a sustained period while no teammate asked for it
-- **WHEN** the admin reviews the players
-- **THEN** the admin whispers the Portal-Nether player a correction, and the run log records the drift and the whisper
-
 #### Scenario: Justified detour
 - **WHEN** a player leaves its role briefly to flee a hostile mob or to answer a teammate's chat request
 - **THEN** the admin does not whisper a correction
+
+### Requirement: Drift threshold is decided in code
+Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration. The admin's model classifies intents and writes the correction, but code decides whether the threshold is met.
+
+#### Scenario: Sustained drift
+- **GIVEN** at least M of the Portal-Nether player's last N intents were classified as farming food, and no teammate asked for food in that window
+- **WHEN** the admin reviews the players
+- **THEN** the admin whispers the Portal-Nether player a correction, and the run log records the drift classification, the threshold values and the whisper
+
+#### Scenario: Below threshold
+- **WHEN** fewer than M of a player's last N intents are off-role
+- **THEN** the admin does not whisper that player
 
 ### Requirement: Admin does not micromanage
 The admin SHALL NOT give step-by-step game instructions, coordinates or strategy beyond restating the player's role and its immediate role objective. It SHALL limit itself to one whisper per player within a cool-down window.

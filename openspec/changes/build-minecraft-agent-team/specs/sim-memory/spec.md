@@ -34,7 +34,12 @@ Each proposed edit SHALL list concrete, checkable predicted outcomes before the 
 - **THEN** the edit is rejected before selection
 
 ### Requirement: Proposer and Selector agents
-Between runs a Proposer agent SHALL read the full SIM and the last run's log and summary. It SHALL propose an edit to the players' harness that either cites an existing problem or opens a new one. A separate Selector agent SHALL then read the same inputs and accept or reject that edit before the next run.
+Between runs a Proposer agent SHALL read the full SIM, the last run's summary and a cleaned digest of the last run's log. It SHALL propose an edit to the players' harness that either cites an existing problem or opens a new one. A separate Selector agent SHALL then read the same inputs and accept or reject that edit before the next run.
+
+#### Scenario: Optimizer inputs carry no locations
+- **GIVEN** the last run's log holds positions, team notes with coordinates and chat about where a fortress is
+- **WHEN** the Proposer's and Selector's inputs are built
+- **THEN** they contain no positions, coordinates, note text or chat text naming locations, only metrics, refusals, deaths by cause, intents with locations removed and other location-free events
 
 #### Scenario: Accepted edit applied
 - **WHEN** the Selector accepts the Proposer's edit
@@ -55,6 +60,17 @@ The Proposer and Selector SHALL receive the entire SIM without retrieval or trun
 - **GIVEN** SIM holds a problem "players drown when idle in water" with an accepted edit that missed its prediction
 - **WHEN** the last run shows drowning deaths again
 - **THEN** the Proposer cites the existing problem and proposes a revised edit instead of opening a duplicate problem
+
+### Requirement: Harness edits stay within fixed bounds
+A harness edit SHALL only change role instructions and add or remove tools within the fixed pool of allowed tools. It SHALL NOT change or turn off the code guards: intent enforcement, role tool checks, command refusal, the chat rate limit, the sender filter and whisper validation. A deterministic validator SHALL reject any edit that goes outside these bounds or contains location knowledge as defined in the player-agents spec.
+
+#### Scenario: Edit adds a forbidden tool
+- **WHEN** the Proposer's edit adds `raw_action` to the Gatherer's tools
+- **THEN** the validator rejects the edit before selection, and the rejection is logged
+
+#### Scenario: Edit carries a location
+- **WHEN** the Proposer's edit tells the Portal-Nether player to build the portal "200 blocks west of spawn by the lava lake"
+- **THEN** the validator rejects the edit before selection, and the rejection is logged
 
 ### Requirement: Players see the harness, not SIM
 Player agents SHALL receive only the current evolved harness: their prompt, role instructions and tool filter. They SHALL NOT receive the SIM history.

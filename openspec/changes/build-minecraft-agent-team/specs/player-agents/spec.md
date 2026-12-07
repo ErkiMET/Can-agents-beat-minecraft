@@ -18,7 +18,11 @@ The system SHALL run four player agents, each bound to one fixed role: Gatherer,
 - **THEN** every player's instructions allow it to work on the crystals and the dragon regardless of its role
 
 ### Requirement: Per-role tool access
-Each player SHALL be offered only the mine-ai-mcp tools listed for its role. A call to any other tool SHALL be refused without reaching the game.
+Each player SHALL be offered only the mine-ai-mcp tools listed for its role. A call to any other tool SHALL be refused without reaching the game. Role tool lists SHALL always be a subset of a fixed pool of allowed tools defined in code. `debug_*`, `raw_action`, `note_save` and `note_read` are never in the pool.
+
+#### Scenario: Excluded tool cannot be added
+- **WHEN** a harness or configuration change adds `raw_action` to a role's tool list
+- **THEN** the run refuses to start and reports the tool that is outside the allowed pool
 
 #### Scenario: Out-of-role tool is refused
 - **GIVEN** the Gatherer's tool list does not include `smelt_item`
@@ -40,12 +44,46 @@ Before each game action a player SHALL state a one-line intent saying what it is
 - **WHEN** a player states an intent
 - **THEN** the intent is not sent to the in-game public chat
 
+#### Scenario: Model returns no text next to its tool call
+- **GIVEN** the model returns tool calls with empty text content
+- **WHEN** the system looks for the turn's intent
+- **THEN** it takes the intent from the fallback the connection test selected (an `intent` argument the wrapper adds to game actions), and the rule is still enforced in code
+
+### Requirement: One game action per model response
+A player SHALL execute at most one game-changing action per model response. Further game actions in the same response SHALL be refused, with a message telling the model to wait for the first result. Information tools are not limited.
+
+#### Scenario: Two actions in one response
+- **WHEN** a model response contains a `navigate` call and a `collect_block` call
+- **THEN** only `navigate` is executed, `collect_block` is refused, and the refusal is logged
+
+### Requirement: Bounded player context
+Each player's conversation history SHALL stay within a fixed budget for the whole run. Older turns are dropped or summarised, and the player always keeps its role instructions, its latest status and the team notes. A single turn SHALL be limited to a fixed number of model calls.
+
+#### Scenario: Long run
+- **WHEN** a player has taken several hundred turns in a 60-minute run
+- **THEN** the context sent to the model is still within the budget, and the player still has its role instructions and latest status
+
+#### Scenario: Looping turn
+- **WHEN** a player's model keeps calling tools without ending its turn
+- **THEN** the turn is stopped at the call limit, the stop is logged, and the player's loop continues with a new turn
+
+### Requirement: Recovery after death
+After its bot dies and respawns, a player SHALL keep playing in its role. Its next observation SHALL tell it that it died, the cause, and that its items were dropped where it died.
+
+#### Scenario: Player dies
+- **WHEN** a player's bot is killed by a zombie
+- **THEN** the player's next turn starts with a note of the death and its cause, and the player loop continues without a restart
+
 ### Requirement: Coordination through public chat
 Players SHALL coordinate with each other only through the in-game public chat, by sending and reading chat messages. No other channel between players is allowed.
 
 #### Scenario: Request between teammates
 - **WHEN** the Miner-Smith posts in chat that it needs 3 obsidian
 - **THEN** the other players can read that message in their next observation of chat events
+
+#### Scenario: Chat flood
+- **WHEN** a player tries to send more chat messages than the per-player rate limit allows
+- **THEN** the extra messages are refused in code before they reach the game, the refusal is logged, and the bot is not kicked by the server's spam protection
 
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove every public chat message whose sender is not one of the four player bots, and every whisper whose sender is not the admin bot. This is enforced in code, not by instructions. Removed messages SHALL be recorded in the run log as filtered, with their sender.
@@ -86,11 +124,19 @@ Players SHALL be able to save and read shared notes during a run, such as chest 
 - **THEN** no notes from the previous run are available
 
 ### Requirement: No pre-scouted knowledge
-Player instructions, notes and evolved harness content SHALL NOT contain coordinates, routes or structure locations taken from the mine-ai-mcp dataset, seed maps or any source outside the current run.
+Player instructions, notes and evolved harness content SHALL NOT contain coordinates, routes or structure locations from the mine-ai-mcp dataset, seed maps, earlier runs of the same seed or any other source outside the current run. General game knowledge that holds in every world is allowed, and notes from the current run may hold that run's coordinates.
 
 #### Scenario: Harness with coordinates is rejected
-- **WHEN** a harness edit or instruction to be given to a player contains world coordinates that did not come from the current run
+- **WHEN** a harness edit or instruction to be given to a player contains world coordinates
 - **THEN** the edit is rejected before the run starts and the rejection is logged
+
+#### Scenario: Location given as direction and distance
+- **WHEN** a harness edit says "the fortress is about 300 blocks northeast of spawn"
+- **THEN** the edit is rejected as location knowledge, and the rejection is logged
+
+#### Scenario: General game knowledge
+- **WHEN** a harness edit says "mine for diamonds near Y=-58"
+- **THEN** the edit is not rejected for location knowledge, because it holds in every world
 
 ### Requirement: Players never run server commands
 Players SHALL NOT be able to execute server or chat commands. Any outgoing chat text that starts with `/` SHALL be refused.
