@@ -20,7 +20,7 @@
 ## 1. Foundation and connection test
 
 - [x] 1.1 Add `.gitignore` covering `.env`, `*.odt`, `*.pdf`, `*.docx`, `*.pptx`, `mine-ai-mcp-main/`, `runs/`, `worlds/`, `server/`, `node_modules/` and Python caches, and verify with `git status` that none of these show as untracked
-- [ ] 1.2 Turn the uv project into the package skeleton:
+- [x] 1.2 Turn the uv project into the package skeleton:
   - rename the package to `src/mcteam/`
   - set `[tool.uv.build-backend] module-name = "mcteam"`
   - set `requires-python >=3.12`
