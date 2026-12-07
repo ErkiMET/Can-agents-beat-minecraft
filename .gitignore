@@ -1,0 +1,28 @@
+# Secrets
+.env
+
+# Course documents (may contain credentials)
+*.odt
+*.pdf
+*.docx
+*.pptx
+
+# External game layer checkout (pinned dependency, not our code)
+mine-ai-mcp-main/
+
+# Runtime data
+runs/
+worlds/
+server/
+memory/*.lock
+
+# Node
+node_modules/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/

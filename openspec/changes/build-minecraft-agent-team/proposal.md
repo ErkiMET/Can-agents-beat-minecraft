@@ -1,0 +1,48 @@
+# Proposal
+
+## Why
+
+The AI Engineering group project (deadline 18.12.2026) requires a fully agentic multi-agent system: at least three different agents, a multi-agent orchestration pattern, at least one tool call, built with an agent framework and runnable without errors. We want to test whether a team of LLM agents running an open model on Lehmus AI can play Minecraft toward defeating the Ender Dragon, following *A team of Gemini 4 Argon agents beats Minecraft* (arXiv 2610.22319), and whether Self-Improvement Memory (SIM, arXiv 2611.18856) helps the team improve from run to run.
+
+## What Changes
+
+- New Python project built on **Google ADK**. All agents use **Qwen3.8-Flash-Next-NVFP4** on Lehmus AI.
+- **Game runtime:** a Minecraft Java 1.21.4 server on seed `97996358` (the world of the mine-ai-mcp `beat-the-game` run), difficulty Easy. Each run starts from a fresh copy of the world. There is one **mine-ai-mcp** host per player bot. mine-ai-mcp is an external, pinned dependency and is not copied into this repo.
+- **Four player agents** with fixed roles (Gatherer, Miner-Smith, Portal-Nether, Pearls-Navigator). Each sees only the mine-ai-mcp tools its role needs. Players coordinate only through public in-game chat.
+- **Admin agent:** a supervisor with its own Mineflayer bot in spectator mode. It reads public chat and the players' status. Its only way to act is a whisper tool that tells a player to get back to its role.
+- **Intent trace:** before every action, a player states a short intent line. A tool call without one is rejected. Intents go to the run log and live view, not to game chat.
+- **Two-layer memory:**
+  - During a run, players share notes through mine-ai-mcp's `note_save` and `note_read`.
+  - Between runs, SIM is kept by a **Proposer** agent and a **Selector** agent. They edit the players' harness (prompts, role instructions, tool filters) and record each problem, edit, prediction, observed outcome and provenance.
+- **Run logging and metrics:** every run writes a structured log. Progress is scored on the paper's 13-step ladder (stone tools to Ender Dragon), checked against the server log rather than agent claims.
+- **No pre-scouted knowledge:** no prompt, note or memory may contain coordinates or routes taken from the mine-ai-mcp dataset or any seed map.
+- **Repo hygiene:** the repo will be public, so the Lehmus API key lives only in `.env`. The course documents and the `mine-ai-mcp-main/` checkout are git-ignored.
+
+**To confirm:**
+- run length, whether time-boxed (proposed: 45-60 min) or open-ended
+- final tool subsets per role
+
+## Capabilities
+
+### New Capabilities
+- `game-runtime`: the Minecraft server, the world seed and its reset between runs, and the mine-ai-mcp hosts (one per player). Also starting and stopping the whole stack.
+- `player-agents`: the four role-bound player agents. Covers their prompts, per-role tool filters, chat coordination, the intent-before-action rule, handling of mine-ai-mcp's asynchronous actions, and in-run shared notes.
+- `admin-supervisor`: the admin agent and its spectator bot. Covers what the admin may observe, the whisper-only action surface, and how role drift is detected and corrected.
+- `sim-memory`: Self-Improvement Memory between runs. Covers the problem, attempt and outcome record, the Proposer and Selector agents, predictions checked against the next run, and how the evolved harness is applied to the players.
+- `run-logging`: per-run structured logs and the live view of intents, actions, chat, whispers and events. Also the 13-step ladder metric verified from the server log, and the run summary used by SIM and the report.
+
+### Modified Capabilities
+_None. This is the first change in an empty project._
+
+## Impact
+
+- **New code:** Python package with the ADK agents, orchestration, SIM, logging and start scripts. A small Node.js script runs the admin's Mineflayer bot.
+- **External dependencies:**
+  - Google ADK, with LiteLLM to reach the OpenAI-compatible Lehmus endpoint
+  - mine-ai-mcp, pinned to a commit and run with Bun 1.4+
+  - Mineflayer, for the admin bot
+  - a Minecraft Java 1.21.4 server, needing Java 21
+- **Infrastructure:**
+  - Lehmus AI is reachable only from the University network or VPN.
+  - A full run needs one machine running the server, 4 mine-ai-mcp hosts, the admin bot and 7 ADK agents.
+- **Deliverables this feeds:** the final report (`.docx`), the agents table (`.pptx`) and a public GitHub repository.
