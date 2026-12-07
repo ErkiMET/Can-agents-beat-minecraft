@@ -67,8 +67,13 @@ Ladder steps, deaths and the dragon kill SHALL be determined from verifiable ser
 - **THEN** the step "eyes of ender" is still recorded, from the server's crafted-items statistic
 
 #### Scenario: Ten crystals
-- **WHEN** players are in the End and an RCON query finds no end crystals left
+- **GIVEN** an earlier query in this run found at least one end crystal
+- **WHEN** a bot is in the End within 64 blocks of the main island's centre and an RCON query in the End finds no end crystals left
 - **THEN** the step "ten crystals" is recorded with the time of that query
+
+#### Scenario: Crystals out of range
+- **WHEN** a query finds no end crystals, but no bot is near the main island's centre
+- **THEN** the step is not recorded, because the crystals may simply not be loaded
 
 #### Scenario: False claim
 - **WHEN** a player announces in chat that it has crafted eyes of ender, but no game evidence shows it
@@ -80,11 +85,11 @@ Ladder steps, deaths and the dragon kill SHALL be determined from verifiable ser
 
 ### Requirement: Run summary
 At the end of every run, including runs that are interrupted or time-boxed, the system SHALL write a summary with:
-- duration and end reason (time-box, dragon killed, interrupted, LLM unavailable)
+- duration and end reason, exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`
 - highest ladder step and time to each step
 - deaths by cause and by player
 - failed tool calls by error
-- refused actions (no intent, out-of-role, commands)
+- refused actions (missing or over-long rationale, out-of-role, commands, chat limits)
 - admin whispers per player
 - filtered chat and whispers by sender
 - whether SIM was enabled

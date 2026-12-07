@@ -7,12 +7,12 @@ Lets the team improve from run to run by keeping a Self-Improvement Memory (SIM)
 ## ADDED Requirements
 
 ### Requirement: SIM is organized by recurring problem
-SIM SHALL store a list of problems. Each problem has an id, a root-cause statement, the run in which it was first diagnosed, and an ordered list of attempts. Problems whose root-cause text is identical SHALL be merged, and the merged id kept as an alias, without losing any attempts.
+SIM SHALL store a list of problems. Each problem has an id, a root-cause statement, the run in which it was first diagnosed, and an ordered list of attempts. A new attempt against a known problem cites that problem's id.
 
-#### Scenario: Identical root causes merge
-- **GIVEN** problems P5 and P6 have the identical root-cause text
-- **WHEN** SIM is updated
-- **THEN** a single problem P5 holds the attempts of both, and SIM records P6 as an alias of P5
+#### Scenario: Attempt cites a known problem
+- **GIVEN** SIM holds problem P3
+- **WHEN** an accepted edit cites P3
+- **THEN** the edit is appended as a new attempt under P3, and no new problem is opened
 
 ### Requirement: Attempts carry the full record
 Each attempt SHALL record:
@@ -25,6 +25,10 @@ Each attempt SHALL record:
 #### Scenario: Attempt recorded after a run
 - **WHEN** a run that used an accepted edit has finished
 - **THEN** that edit's attempt lists which predicted outcomes were observed (fixed) and which were not (missed)
+
+#### Scenario: Run lost to LLM outage is not graded
+- **WHEN** a run ends with end reason `llm_unavailable`
+- **THEN** the last accepted attempt is not graded against it, and the run is reported as an infrastructure failure
 
 ### Requirement: Predictions are written before the run
 Each proposed edit SHALL list concrete, checkable predicted outcomes before the run that tests it starts. Each prediction is about something observable in the run log, such as deaths by cause, failed tool calls by error, a ladder step reached or admin drift warnings.

@@ -70,11 +70,11 @@ The map and its data SHALL be available only to human operators. No agent tool, 
 - **THEN** none of them offers access to the map or contains position data from the sampler
 
 ### Requirement: Human spectator in the game
-An operator SHALL be able to join the running world with a Minecraft Java client from the LAN, using an account on the server's whitelist, and watch the bots in spectator mode. The human spectator SHALL NOT take part in the game or in scoring.
+An operator SHALL be able to join the running world with a Minecraft Java client from the LAN, using an account on the server's whitelist, and watch the bots in spectator mode. The human spectator SHALL NOT take part in the game or in scoring. Human operators SHALL NOT be server ops.
 
 #### Scenario: Operator joins
 - **WHEN** a whitelisted operator account joins the server during a run
-- **THEN** the runtime puts it in spectator mode over RCON as soon as the server log shows the join, normally within a second, and the operator can follow a bot with `/spectate`. Operators are expected not to act during this short window.
+- **THEN** the runtime puts it in spectator mode over RCON as soon as the server log shows the join, normally within a second. The operator can then follow a bot by clicking it or through the spectator teleport menu, without any command. Operators are expected not to act during this short window.
 
 #### Scenario: Unknown account
 - **WHEN** an account that is not on the whitelist tries to join

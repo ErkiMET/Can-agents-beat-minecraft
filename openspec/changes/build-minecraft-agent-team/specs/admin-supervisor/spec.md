@@ -6,15 +6,15 @@ Defines the admin agent, a supervisor that watches the players during a run and 
 
 ## ADDED Requirements
 
-### Requirement: Admin is present but cannot play
-The admin SHALL have its own bot in the world, in spectator mode, so it can hear public chat but cannot break blocks, pick up items, fight or die.
+### Requirement: Admin cannot play
+The admin SHALL have no way to break blocks, pick up items, fight, move or die in the game. It has no player bot of its own, and its only game-facing tool is the whisper.
 
-#### Scenario: Admin bot joins as spectator
-- **WHEN** a run starts
-- **THEN** the admin bot is in the world in spectator mode before any player agent takes its first action
+#### Scenario: Admin has no game body
+- **WHEN** the admin's tools are built for a run
+- **THEN** they include read tools and `whisper`, and nothing that moves, mines, places, fights or crafts
 
 ### Requirement: Read-only observation of players
-The admin SHALL observe public chat, the players' logged intents and each player's status. Observing SHALL NOT change any player's state, including that player's unread chat and event feed.
+The admin SHALL observe public chat, the players' logged intents and actions, and each player's status. Observing SHALL NOT change any player's state, including that player's unread chat and event feed. The admin SHALL NOT open any connection to a player's game host. It reads status from the orchestrator's per-player cache instead.
 
 #### Scenario: Chat from outside the team
 - **WHEN** a public chat message comes from a sender that is not one of the four player bots
@@ -25,12 +25,20 @@ The admin SHALL observe public chat, the players' logged intents and each player
 - **WHEN** that player next reads its chat and events
 - **THEN** it receives every message and event it has not read yet, none of them consumed by the admin
 
+#### Scenario: Status comes from the cache
+- **WHEN** the admin reads a player's status
+- **THEN** it gets the status that player's loop last fetched, together with its age, and no request is sent to that player's host
+
 ### Requirement: Whisper is the admin's only action
-The admin SHALL be able to act only by whispering a single-line message of at most 256 characters to one named teammate. It SHALL have no other tool that changes the game.
+The admin SHALL be able to act only by whispering a single-line message of at most 200 characters to one named teammate. It SHALL have no other tool that changes the game. The whisper is delivered as exactly one `msg <player> <text>` command over RCON, unless the RCON path has been found not to deliver whispers, in which case a fallback bot sends it. The admin SHALL NOT be able to send any other server command.
 
 #### Scenario: Valid whisper
-- **WHEN** the admin whispers "You are the Gatherer: get back to collecting wood and food, the Smith has tools covered" to the Gatherer's bot
+- **WHEN** the admin whispers "You are the Gatherer: get back to collecting wood and food, the Smith has tools covered" to `Gunther`
 - **THEN** only that player receives the message as a whisper, and the whisper is recorded in the run log
+
+#### Scenario: Whisper too long
+- **WHEN** the admin's whisper text is longer than 200 characters
+- **THEN** the whisper is refused and nothing is sent, so the admin can write a shorter one
 
 #### Scenario: Whisper to a non-teammate
 - **WHEN** the admin tries to whisper to a name that is not one of the four players
@@ -48,7 +56,7 @@ When a player has spent a sustained period on work outside its role, the admin S
 - **THEN** the admin does not whisper a correction
 
 ### Requirement: Drift threshold is decided in code
-Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration. The admin's model classifies intents and writes the correction, but code decides whether the threshold is met.
+Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration and start strict. The admin's model classifies intents, in one batched call per review, and writes the correction. Code decides whether the threshold is met.
 
 #### Scenario: Sustained drift
 - **GIVEN** at least M of the Portal-Nether player's last N intents were classified as farming food, and no teammate asked for food in that window

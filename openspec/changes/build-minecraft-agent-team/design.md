@@ -8,8 +8,11 @@ The repository is empty apart from this OpenSpec setup. See proposal.md for the 
   - It controls **one bot per host process** and needs Bun 1.4+ and a 1.21.4 server.
   - Foreground actions are **asynchronous**: a call returns `accepted`/`pending`, and the caller then uses `wait_for_action` (at most 120 s per wait). A new action is refused with `RESULT_NOT_RETRIEVED` until the previous result has been read.
   - `read_recent_events` **advances the bot's read cursor**. `view_status` and `query_bot_data` do not consume events.
-  - `send_message` sends **public chat only** and rejects text starting with `/`. Incoming whispers are recorded as events with `channel: "whisper"`.
+  - `send_message` sends **public chat only** and rejects text starting with `/`. Incoming whispers are recorded as events with `channel: "whisper"`. A bot's own chat is recorded too, with `direction: "outgoing"`.
   - `note_save`/`note_read` are **per bot** and persist in that bot's data root, so they are not team notes.
+  - Every tool takes a required `rationale` string (1–200 characters, "why this action advances the current goal") and an optional `response_format` (`markdown` or `json`).
+  - An MCP session with no traffic for 30 minutes is closed by the host.
+  - The pinned commit is `95fe7572f8931f8afb4e002d9fac165ad2858f72` (main, 28.10.2026, 208 commits after the `beat-the-game` tag).
 - **Lehmus AI** is OpenAI-compatible and reachable only from the University network or VPN. The previous project in this repo called `/v1/chat/completions` on it with tool calls successfully. The assignment documents `/v1/responses`.
 - **Google ADK** (Python) is the required framework choice. It reaches non-Gemini models through its LiteLLM wrapper.
 - **Qwen3.8-Flash-Next-NVFP4** is a small model. The design favours few tools per agent, short prompts and hard checks in code over trusting the model to follow rules.
@@ -40,7 +43,7 @@ Each agent uses `LiteLlm(model="openai/<model id>", api_base=<Lehmus /v1>, api_k
 - **Alternatives:**
   - The Responses API through LiteLLM's responses bridge: kept as a fallback if chat completions misbehaves.
   - A custom ADK `BaseLlm` wrapping the OpenAI SDK directly: the last resort, roughly 100 lines.
-- **First task:** a connection test with one agent, one Lehmus call and one MCP tool call. It decides this before anything is built on top. The test also records whether Qwen returns text content alongside tool calls, or only tool calls with any text in a separate reasoning field. That answer selects the intent mechanism in decision 5.
+- **First task:** a connection test with one agent, one Lehmus call and one MCP tool call. It decides this before anything is built on top. The test also confirms that Qwen fills in the required `rationale` argument reliably, at least 9 of 10 calls (decision 5).
 - **Sampling settings:** temperature and other sampling parameters are set explicitly in configuration and recorded in `run_start`.
 
 ### 2. One process, one ADK `Runner` per agent, concurrent with asyncio
@@ -55,54 +58,114 @@ An orchestrator process creates the 7 agents. During a run, the 4 player loops a
 
 ### 3. Game tools via ADK `McpToolset` with a per-role `tool_filter`
 Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionParams`. The toolset's `tool_filter` is that role's allow-list, so the model never sees the other tools. A `before_tool_callback` re-checks the allow-list as a second guard.
-- Every player gets the common tools: `view_status`, `read_recent_events`, `send_message`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `pick_up_items`, `eat_food`, `equip`, `use_container`.
-- Each role adds its own, for example the Gatherer gets `collect_block`, `collect_mob_drop` and `craft_item`. The final lists are tuned during the first test runs.
-- `debug_*` and `raw_action` are excluded for every role.
-- mine-ai-mcp's `note_save`/`note_read` are excluded too, because shared notes come from our own tool (decision 6).
-- **Allowed pool:** a constant in code lists every tool a role may ever have. Role lists from `memory/harness.json` are checked against it at startup, and a run with a tool outside the pool refuses to start. SIM edits (decision 8) can therefore move tools between roles, but they can never add excluded tools.
+
+**Bot names and ports.** Each name is defined once, in the role definitions. The whitelist, the sender filter, whisper validation, the offline UUIDs and the port mapping are all derived from it. SIM edits cannot change names.
+
+| Role | Bot name | Host port |
+|---|---|---|
+| Gatherer | `Gunther` | 25575 |
+| Miner-Smith | `WillSmith` | 25576 |
+| Portal-Nether | `Fireboy` | 25577 |
+| Pearls-Navigator | `Vihreakuula` | 25578 |
+
+- **Name rules, checked by a unit test:**
+  - each name is 3–16 characters of `[A-Za-z0-9_]`
+  - all names are different
+  - no name is `Server`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
+- **The names don't say the role.** Each player's instructions list the teammates as name = role, and every chat line the loop puts into a prompt carries the sender's role (decision 13).
+
+**Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
+
+| Role | Tools |
+|---|---|
+| **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `enter_nether_portal`, `enter_end_portal` |
+| Gatherer | none beyond the common set; its role is in its instructions (wood, food, wool and supplies for the team) |
+| Miner-Smith | `smelt_item`, `use_bucket` |
+| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` |
+| Pearls-Navigator | `barter`, `locate_stronghold` |
+| **End game, all roles** | `destroy_end_crystal`, `shoot_dragon`, `attack_dragon_perch`, `prepare_dragon_perch` |
+
+- **Why so much is common:**
+  - `view_blocks`, `view_frontier`, `collect_block`, `place_block`, `collect_mob_drop` (food) and `sleep` (respawn point) are basic survival for every role.
+  - `drop_item` is the only way to hand items to a nearby teammate.
+  - **Portal entry is common, because:**
+    - every role must be able to follow into the End
+    - `barter` only works in the Nether
+    - `enter_nether_portal` is also the way back out of the Nether
+  - **Sleep:** `enter_end_portal` refuses unless the bot has slept in a bed within 128 blocks during the session, which is another reason `sleep` is common.
+  - **Cost:** the filter no longer stops a player from doing another role's basic work. That drift is left to the admin (decision 7). The filter still guarantees that only the right role builds and lights portals, barters or locates the stronghold.
+- **`sleep`:** the default `playersSleepingPercentage` is kept, so a night only passes when every Overworld player is asleep. The main value of the tool is setting the respawn point.
+- **`smelt_item`** stays with the Miner-Smith at first. Task 7.4, or SIM within the allowed pool, can make it common.
+- **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team. The Portal-Nether and Pearls-Navigator instructions say to use `allow_without_shield` when they have no shield.
+- **Excluded for every role:**
+  - `debug_*` and `raw_action`
+  - `note_save`/`note_read`, because shared notes come from our own tool (decision 6)
+  - `read_recent_events`, which only the player loop calls (decision 14)
+  - `query_bot_data`, because it takes SQL, which a small model handles poorly, and the `view_*` tools cover what players need
+  - `set_survival_policy`, because it changes the combat, retreat and health-threshold rules of the bot's automatic behaviour. If the defaults turn out wrong, the orchestrator sets a policy once per bot at startup, in code.
+- **Allowed pool:** a constant in code lists every tool a role may ever have: the tools in the table above. Role lists from `memory/harness.json` are checked against it at startup, and a run with a tool outside the pool refuses to start. SIM edits (decision 8) can move tools between roles within the pool, but they can never add an excluded tool.
 - **Chat rate limit:** the role guard counts each player's `send_message` calls in a sliding window, for example at most 3 per 10 s. Vanilla kicks non-op players for chat spam at roughly 10 quick messages, so the limit keeps bots well below that. Extra messages are refused and logged.
+- **Chat length limit:** the role guard refuses chat text over 200 characters. Longer text would be split into several messages, and each one would count towards spam protection.
 
 ### 4. Async actions: short initial wait, then `wait_for_action`
 Foreground calls are sent with a bounded `wait_timeout_ms` (default 5000) and a unique `submission_id`. If the result is `pending`, the player's next turns use `wait_for_action` with 30-60 s waits, or check `view_status`. The MCP client's HTTP timeout is set above the longest wait (for example 180 s), so ADK never times out a call that is legitimately waiting.
 - **Why:** this follows mine-ai-mcp's documented protocol, and it keeps each tool call shorter than any client timeout.
 - **Guard:** a wrapper adds `submission_id` automatically. If the server returns `RESULT_NOT_RETRIEVED`, the error text tells the model which action to wait for.
 
-### 5. Intent-before-action is enforced with callbacks
-- An `after_model_callback` stores the text part of the model's response as the turn's intent.
-- A `before_tool_callback` on game-changing tools refuses the call when that turn has no non-empty intent. It returns an error result that the model sees, and the game is not touched.
-- Information tools (`view_status`, `read_recent_events`, `wait_for_action`) are exempt, so the trace isn't flooded.
-- Intents go to the run log and live view, never to `send_message`.
-- **One game action per response:** the same `before_tool_callback` counts game-changing calls within one model response. It lets the first one through and refuses the rest with "wait for the result of <first action> first". This avoids `RESULT_NOT_RETRIEVED` loops when the model emits parallel tool calls.
-- **Primary mechanism:** the response's text content is the intent, as above.
-- **Fallback, chosen by task 1.3:** OpenAI-compatible servers often return empty `content` with tool calls, and Qwen3 may put its text in a reasoning field. If the connection test shows this, the primary mechanism would refuse every action and deadlock the run. In that case the wrapper from decision 4 adds a required `intent` string argument to the schema of each game-changing tool. The callback reads it, logs it as the intent, and strips it before the call reaches mine-ai-mcp. If mine-ai-mcp's own `rationale` field is present and non-empty, it is accepted as the intent too. This was originally rejected as rewriting the MCP schemas, but decision 4 already wraps these tools, so the extra cost is small.
+### 5. The intent is mine-ai-mcp's `rationale`, checked in code
+Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 1–200 characters saying why the action advances the current goal. `McpToolset` passes each tool's input schema to the model unchanged, so the model sees `rationale` as a required parameter on every call. The rationale is the call's intent.
+- **Our `before_tool_callback` runs before anything reaches the host:**
+  1. It trims the rationale and joins any line breaks into one line.
+  2. It refuses an empty rationale with "state why in rationale".
+  3. It refuses a rationale over 200 characters and asks for a shorter one. It never truncates.
+  4. It allows one game action per response. It counts the game-changing calls in one model response, lets the first through, and refuses the rest with "wait for the result of <first action> first". This avoids `RESULT_NOT_RETRIEVED` loops when the model emits parallel tool calls.
+  5. It then applies the role allow-list and the chat rules (decision 3).
+- **The host checks the same schema again,** so the rule is enforced twice in code.
+- **Logging:**
+  - Each rationale is logged as an `intent` record linked to its `tool_call`, with `kind: "action"` for game-changing tools and `kind: "info"` for information tools such as `view_status` and `wait_for_action`.
+  - Intents go to the run log and live view, never to `send_message`.
+  - The host also stores rationales in its own database, which gives an independent record to check the log against.
+- **Calls the loop makes itself,** such as the per-turn `read_recent_events` and `view_status`, send a fixed rationale (`"orchestrator: per-turn observation"`). They are logged as observations, not intents.
+- **Why:** it reuses a field the host already enforces. Whether the model returns text next to its tool calls doesn't matter, so the empty-text deadlock can't happen. It needs no change to the tool schemas, and each intent is tied to exactly one tool call.
+- **Alternatives:**
+  - The model's response text as the intent, captured with an `after_model_callback`. Rejected, because OpenAI-compatible servers often return tool calls with empty content, which would refuse every action.
+  - An extra `intent` argument added to every tool and stripped before forwarding. Rejected, because it duplicates `rationale`.
 
 ### 6. Shared team notes are our own function tool
 `team_note_save(text)` and `team_note_read(n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
 - **Why:** mine-ai-mcp notes are private to each bot and persistent, which matches neither "shared" nor "reset per run".
 
-### 7. Admin: a Node.js Mineflayer bot behind a tiny local HTTP API
-- The admin's bot is a short Node.js script, with Mineflayer at the version mine-ai-mcp pins.
-  - It exposes `POST /whisper {to, text}`, which calls `bot.whisper`.
-  - It exposes `GET /chat?since=<id>`, which returns public chat seen by the bot.
-- The admin ADK agent has two read tools:
-  - `read_team_chat`
-  - `read_player_status(player)`, which calls `view_status` on that player's host and never `read_recent_events`
-- It also reads the players' recent intents from the orchestrator's in-memory trace.
-- Its only acting tool is `whisper(player, text)`, validated in Python first: a team name, one line, at most 256 characters, no leading `/`, and the per-player cool-down.
-- The admin runs a review turn on a fixed cadence (for example every 60 s) instead of continuously.
+### 7. Admin: an in-process agent that whispers over RCON
+The admin has no bot of its own. Everything it observes already comes from the orchestrator and the server log.
+- **Read tools:**
+  - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13).
+  - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
+  - **Intents and actions:** the players' recent intents, tool calls and results, from the orchestrator's in-memory trace.
+- **The only acting tool is `whisper(player, text)`:**
+  - **Validation, in Python first:** the name must be a teammate, the text must be one line of at most 200 characters with no leading `/`, and the per-player cool-down must have passed.
+  - **Sending:** the tool then sends exactly `msg <player> <text>` over RCON. It never sends any other RCON command.
+  - **What the player sees:** a whisper from `Server`.
+- **Review cadence:** the admin runs a review turn on a fixed cadence (for example every 60 s) instead of continuously.
 - **Drift detection is split between model and code:**
-  - In each review, the admin's model labels every new player intent as `in_role`, `off_role` or `detour`, the last covering fleeing, eating or answering a teammate. It returns structured output, not free text.
-  - Code keeps a sliding window of the last N labels per player (for example N = 6). It allows a whisper only when at least M labels are `off_role` (for example M = 4), no teammate chat in the window asked that player for that work, and the cool-down has passed.
-  - Only then does the admin's model write the whisper text, which goes through the validation above. Labels, thresholds and the decision are logged, so drift is measurable for SIM predictions.
-- Spectator mode is set by the runtime over RCON (`gamemode spectator <admin>`) once the bot has joined. The admin bot itself has no operator rights.
-- **Alternatives:** RCON `tell` for whispers (rejected: it's unclear whether players' bots classify it as a whisper), and injecting text straight into a player's context (rejected: not in-game, so it can't be seen in the logs or a demo).
+  - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. The call returns structured output, not free text.
+  - **Why labels and not a code rule:** the tool filter already blocks out-of-role tools, so the drift that remains is visible only in what a player does with its common tools, for example the Portal-Nether player farming wheat with `collect_block`.
+  - **Threshold, in code:** code keeps a sliding window of the last N labels per player and starts strict (for example M = 5 of N = 6). It allows a whisper only when at least M labels are `off_role`, no teammate chat in the window asked that player for that work, and the cool-down has passed. Erring towards silence is deliberate: a missed correction costs little, but a wrong one distracts a player that was doing the right thing.
+  - **Whisper text:** only after the threshold is met does the admin's model write the whisper text, which goes through the validation above.
+  - **Logging:** labels, thresholds and the decision are logged, so drift is measurable for SIM predictions.
+  - **Checking label quality:** after the smoke run, a person labels about 50 logged intents by hand. The agreement rate with the admin's labels goes into the report and is used to set M and N (task 7.4).
+- **Gate test (task 4.1):** right after the first host and RCON work, `msg <bot> test` is sent over RCON. The RCON path is used only if the bot's events in JSON mode show `channel: "whisper"` and `username: "Server"`.
+- **Fallback if the gate fails:** a short Node.js Mineflayer bot sends the whispers instead. It uses the same Mineflayer fork and `minecraft-data` references that mine-ai-mcp's `package.json` pins, and joins in spectator mode, set over RCON. The `whisper` tool hides which path is used, so the rest of the design is unchanged. With that fallback, the sender filter allows whispers from the admin bot's name.
+- **Why:** the admin bot only ever provided whispers and chat. RCON and the log watcher already exist, so dropping the bot removes a second runtime, an HTTP API, the spectator-mode step and one bot's load on the machine.
+- **Alternatives:**
+  - The Mineflayer bot as the primary path. Kept only as the fallback.
+  - Injecting text straight into a player's context. Rejected, because it isn't in-game, so it can't be seen in a demo.
 
 ### 8. SIM as a JSON file following the paper's record format (Appendix D.3)
-`memory/sim.json` holds `{next_id, aliases, problems:[{id, name, opened_run, attempts:[{run, accepted, what, rationale, roles, predicted, fixed, missed, model, date}]}]}`. `memory/sim.md` is a generated journal for the report. The evolved harness is stored separately in `memory/harness.json`: per-role extra instructions and tool-filter changes. That is the only thing players see.
+`memory/sim.json` holds `{next_id, problems:[{id, name, opened_run, attempts:[{run, accepted, what, rationale, roles, predicted, fixed, missed, model, date}]}]}`. The paper's merging of problems with identical root causes into aliases is left out. With about 7 SIM rounds, two problems with exactly the same text are not expected, and the Proposer cites existing problems by id. `memory/sim.md` is a generated journal for the report. The evolved harness is stored separately in `memory/harness.json`: per-role extra instructions and tool-filter changes. That is the only thing players see.
 
 **Between-run flow:**
 1. Build the run summary from the log.
-2. Grade the last accepted attempt: compare its `predicted` items with the summary, then fill `fixed` and `missed`.
+2. Grade the last accepted attempt: compare its `predicted` items with the summary, then fill `fixed` and `missed`. A run whose end reason is `llm_unavailable` is not graded. It is reported as an infrastructure failure, and the attempt waits for the next valid run.
 3. Build the optimizer digest: the summary plus a location-free extract of the log. It covers refusals, tool errors, deaths by cause, drift labels, LLM errors, and intents with coordinates and direction-distance phrases masked. It excludes `position`, `explored`, team-note text and chat text.
 4. The Proposer, given the full SIM, the digest and the current harness, outputs one JSON edit: cited or new problem, `what`, `rationale`, `predicted`.
 5. A deterministic validator rejects an edit when:
@@ -136,45 +199,71 @@ A log watcher tails the server's `latest.log` for advancements, deaths and chat.
 | 9 | eyes of ender | stats `crafted` `minecraft:ender_eye` | inventory |
 | 10 | stronghold | advancement "Eye Spy" (entered a stronghold) | none |
 | 11 | the End | advancement "The End?" | position dimension = end |
-| 12 | ten crystals | RCON `execute if entity @e[type=minecraft:end_crystal]` returns 0 while a bot is in the End (polled every 10 s in the End) | none |
+| 12 | ten crystals | RCON `execute in minecraft:the_end if entity @e[type=minecraft:end_crystal]` reports a count of 0 under the guards below (polled every 10 s while a bot is in the End) | none |
 | 13 | Ender Dragon | advancement "Free the End" | none |
 
 - "Acquire Hardware" (smelting an iron ingot) is logged as a game event, but it does not mark step 2.
 - Stats give a time accurate to the polling interval, and the summary states that resolution.
-- The step-12 query only counts loaded entities. It runs only while a bot is in the End near the main island, and it is meaningful only after the summary has seen at least one crystal earlier.
+- **Step-12 guards.** The query only counts loaded entities, and RCON commands run in the Overworld unless told otherwise.
+  - **Dimension:** the query is pinned to the End with `execute in minecraft:the_end`.
+  - **Count:** every reported count is logged, so the fall from 10 to 0 is data for the report.
+  - **When a zero counts:** only while the position sampler shows a bot in the End within 64 blocks of (0, 0), and only after an earlier query has seen at least one crystal. Every pillar is then within about 110 blocks of that bot.
+  - **View distance:** tuning (task 7.3) must keep it at 8 chunks or more, so the pillars stay loaded.
+  - **No `forceload`:** it would change how the world ticks.
 
 ### 10. Run log: JSON Lines plus a minimal live view
-`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `position`, `explored`, `llm_call`, `drift`, `recovery`, `sim`, `summary`}. `llm_call` holds the agent, latency, token counts, and the error and retry count if any. `drift` holds the admin's labels and threshold decisions (decision 7). `recovery` holds disconnects, reconnects, host restarts and turn-limit stops (decision 15). `chat` and `whisper` records carry `filtered: true` when the sender filter (decision 13) kept them from the agents. `position` and `explored` feed the world view (decision 12). The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers, the Lehmus key and the RCON password before writing.
+`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `position`, `explored`, `llm_call`, `drift`, `recovery`, `sim`, `summary`}. `llm_call` holds the agent, latency, token counts, and the error and retry count if any. `drift` holds the admin's labels and threshold decisions (decision 7). `recovery` holds disconnects, reconnects, host restarts and turn-limit stops (decision 15). `chat` and `whisper` records carry `filtered: true` when the sender filter (decision 13) kept them from the agents. `position` and `explored` feed the world view (decision 12). `intent` records carry `kind` (`action` or `info`, decision 5). The summary's `end_reason` is exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`. These values are fixed before the first run, so runs stay comparable. The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers, the Lehmus key and the RCON password before writing.
 
 ### 11. Process supervision in one launcher
-`python -m mcteam run` performs the full sequence:
-1. checks `.env`
-2. restores the pristine world from `worlds/seed-97996358.tar`
-3. starts the server and waits for "Done"
-4. starts 4 mine-ai-mcp hosts (`bunx github:aibengineering/mine-ai-mcp#<commit>`) on ports 25575-25578, each with a fresh `--data-root`, and waits on `/health`
-5. starts the admin bot and sets spectator mode over RCON
-6. starts the position sampler and the map server (decision 12)
+The package lives in `src/mcteam/` and is managed with uv (`uv sync`; `requires-python >=3.12`). `uv run python -m mcteam run [--minutes N]` performs the full sequence. `--minutes` defaults to 30.
+1. checks `.env`, and checks that Lehmus is reachable
+2. checks that the mine-ai-mcp clone in `server/mine-ai-mcp/` is at the pinned commit, and refuses to start otherwise
+3. restores the pristine world from `worlds/seed-97996358.tar`
+4. starts the server and waits for "Done"
+5. starts 4 mine-ai-mcp hosts with `bun server/mine-ai-mcp/src/server/host.ts --listen-port <port> --data-root <fresh run dir> --username <bot name>` on ports 25575–25578, then waits on `/health`
+6. starts the position sampler (decision 12). The map server starts only if it has been built (Priorities).
 7. runs the agents
 8. writes the summary
 9. tears everything down in reverse order
 
-Ctrl-C triggers the same teardown. The pristine world is generated once by a `prepare-world` command. `prepare-world` writes `eula.txt` only when the operator has set `ACCEPT_MINECRAFT_EULA=true` in `.env`. Otherwise it stops with a link to the EULA. In step 6 the map server starts only when it is built (it is stretch work, see Priorities).
+Ctrl-C triggers the same teardown.
+- **`prepare-world`** runs once and does three things:
+  1. It generates the pristine world.
+  2. It writes `eula.txt`, but only when the operator has set `ACCEPT_MINECRAFT_EULA=true` in `.env`. Otherwise it stops with a link to the EULA.
+  3. It clones mine-ai-mcp at the pinned commit into the git-ignored `server/mine-ai-mcp/` and runs `bun install --frozen-lockfile`. Upstream ships a `bun.lock`.
+- **Why a clone instead of `bunx github:…#<commit>`:**
+  - `bunx` can fetch mine-ai-mcp, a Mineflayer fork, a block-highlighter package and a `minecraft-data` tarball from GitHub at the start of every run, and four hosts starting at once race over the same package cache.
+  - With the clone, starting a host needs no GitHub access. Lehmus still needs the University network or VPN.
+  - The commit check proves which version ran.
+  - Nothing is copied into the tracked repository or patched.
 
 ### 12. World view: a 2D map fed by a read-only SQLite sampler, plus a human spectator
 Operators need to see where the bots are and how they move. The server stays **vanilla 1.21.4**, so the view is built from data we already have rather than from server plugins.
 
 - **Sampler:**
-  - Every mine-ai-mcp host keeps a SQLite database in its `--data-root`. Its `bot_status` table holds `dimension`, `x`, `y`, `z`, `yaw`, `health` and `food`, refreshed on events and by a one-second heartbeat. Its `frontier_chunks` table holds the chunks the bot has observed, keyed by dimension.
-  - Every 2 s (configurable), the orchestrator opens each database **read-only** (`mode=ro`), reads `bot_status` and writes one `position` record per bot. When `frontier_chunks` gains rows, it writes `explored` records with the new chunk keys.
-  - It makes no MCP calls, so it never advances the `read_recent_events` cursor and never occupies a bot's action queue.
+  - **The database:**
+    - Every mine-ai-mcp host keeps a SQLite database at `<data-root>/<world-id>/bots/<bot-id>/bot-data.sqlite`, in WAL mode. The sampler finds it once with a glob and then reuses the path.
+    - Hosts are never started with `--bot-data-persistence temporary`, which would put the file in the system temp directory.
+    - Its `bot_status` table holds `dimension`, `x`, `y`, `z`, `yaw`, `health` and `food`, refreshed on events and by a one-second heartbeat. Its `frontier_chunks` table holds the chunks the bot has observed, keyed by dimension.
+  - **Sampling:**
+    - Every 2 s (configurable), the orchestrator opens each database **read-only** (`mode=ro`) with a short busy timeout (about 200 ms).
+    - It reads `bot_status` and writes one `position` record per bot. When `frontier_chunks` gains rows, it writes `explored` records with the new chunk keys.
+    - A read that fails because the database is locked counts as a skipped sample and is logged. Task 8.1 checks the skip rate (under about 5%) and records the journal mode it found.
+  - **No side effects:** it makes no MCP calls, so it never advances the `read_recent_events` cursor and never occupies a bot's action queue.
 - **Map server:**
   - A small HTTP server in the orchestrator process serves one static page. The page gets `run.jsonl` records through Server-Sent Events.
   - Live view tails the current run. Replay loads a finished run's file and adds a time slider.
   - It draws a canvas per dimension with bot markers, trails, shading for explored chunks, death and ladder markers from the log watcher (decision 9), and a side feed of latest intents, chat and whispers.
   - It binds to `127.0.0.1` by default. LAN binding is an explicit option.
 - **Human spectator:**
-  - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the four player bots, the admin bot and the operators' accounts.
-  - The log watcher sees an operator join and the runtime runs `gamemode spectator <name>` over RCON. The operator then uses `/spectate <bot>`. There is a short window, typically under a second, between the join and the mode change. Operators are told not to act in it. It is not enforced, because vanilla has no per-player default game mode.
+  - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the four player bots and the operators' accounts, plus the admin bot only if the RCON whisper gate fails (decision 7).
+  - **Joining as a spectator:**
+    - The log watcher sees an operator join, and the runtime runs `gamemode spectator <name>` over RCON.
+    - There is a short window, typically under a second, between the join and the mode change. Operators are told not to act in it. It is not enforced, because vanilla has no per-player default game mode.
+  - **Following a bot:**
+    - Human operators are not ops, so they can't use `/spectate`, which needs operator level 2.
+    - They follow a bot by clicking it, or with the spectator teleport menu (key `1`).
+    - Making them ops would let a human change the world and spoil the evidence.
   - Non-bot names are excluded from ladder, death and chat metrics.
 - **Why:**
   - It reuses the run log, so live view, replay and report figures all come from one source.
@@ -182,30 +271,37 @@ Operators need to see where the bots are and how they move. The server stays **v
 - **Coupling:** the sampler reads mine-ai-mcp's internal tables. This is acceptable because the commit is pinned. A schema check at startup (the expected columns exist) fails fast if a commit bump changes them.
 - **Alternatives:**
   - squaremap, BlueMap or Dynmap: rejected, because they need a Paper or Fabric server and we keep vanilla.
-  - prismarine-viewer on a camera bot: rejected, because 1.21.4 support is uncertain, it is heavy on a laptop that already runs five bots, and it gives one bot's view rather than the team overview.
+  - prismarine-viewer on a camera bot: rejected, because 1.21.4 support is uncertain, it is heavy on a laptop that already runs four bots, and it gives one bot's view rather than the team overview.
   - Polling `view_status` over MCP: rejected, because it adds tool traffic to every host and gives no explored-chunk history.
 
 ### 13. Sender filter on chat and whispers
-- Players read chat through `read_recent_events`, so an ADK `after_tool_callback` on that tool rewrites the result before the model sees it:
+- Only the player loop reads a player's events (decision 14). It calls `read_recent_events` in JSON mode once per turn and passes the structured events through a plain filter function before anything reaches the prompt:
+  - It drops events with `direction: "outgoing"`, the bot's own messages, so a player doesn't read back its own chat as if a teammate sent it.
   - It keeps `chat` events only when `username` is one of the four player bots.
-  - It keeps `whisper` events only when `username` is the admin bot.
-  - The host is called in JSON mode so the callback filters structured events rather than rendered text.
-- The admin's `read_team_chat` applies the same chat rule.
+  - It keeps `whisper` events only when `username` is `Server`, the admin's RCON whispers. With the fallback admin bot (decision 7), the bot's name is allowed instead.
+  - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Server (Admin)> ...`.
+- The admin's `read_team_chat` applies the same chat rule to the chat lines from the log watcher.
 - Every removed event is logged as `chat`/`whisper` with `filtered: true`. The summary counts them by sender.
-- **Why:** human spectators share the server, and in offline mode any name can join. Filtering in code keeps the agents' inputs to the team and the admin regardless of who else is present. The filtered records are also evidence for later safety evaluation.
+- **Why a plain function:** a function on structured events is easier to unit-test than a callback that rewrites tool results, and the model never calls `read_recent_events` itself.
+- **Why filter at all:** human spectators share the server, and in offline mode any name can join. Filtering in code keeps the agents' inputs to the team and the admin regardless of who else is present. The filtered records are also evidence for later safety evaluation.
 - **Limit:** this does not protect against injection relayed by a teammate bot. Safety evaluation of bot-to-bot injection is planned as a separate capability.
 
 ### 14. Bounded player context
-A 45-60 min run produces hundreds of turns per player, and every `view_status` or `read_recent_events` result is large. Without a bound, the small model's context fills and its quality drops long before the run ends.
+A 30-minute run produces hundreds of turns per player, and every `view_status` or `read_recent_events` result is large. Without a bound, the small model's context fills and its quality drops long before the run ends.
+- **The loop owns event reading.** `read_recent_events` advances the bot's read cursor, so it has exactly one reader: the player loop. At the start of every turn, the loop:
+  - calls `read_recent_events` once in JSON mode and filters the result (decision 13)
+  - calls `view_status` once, which also fills the admin's status cache (decision 7)
+
+  The model never gets `read_recent_events` (decision 3), so a weak model can't forget to check chat, and nothing competes for the cursor.
 - Each player loop owns its prompt. Every turn, it rebuilds the request from:
-  - the system instructions (role plus harness)
+  - the system instructions: role, harness and the team list (name = role)
   - a compact status line (health, food, dimension, position, key inventory)
   - the latest team notes
-  - new filtered chat and whispers since the last turn
+  - new filtered chat and whispers since the last turn, each line labelled with the sender's role
   - the last K turns (for example K = 8), with old tool results shortened to one line
 - In ADK this is done with a `before_model_callback` that trims `llm_request.contents` to the window. The session still stores everything, and the run log keeps the full record.
 - A turn is capped with `RunConfig(max_llm_calls=…)`, for example 6. Hitting the cap ends the turn, logs a `recovery` record and starts a new turn.
-- A death event from the log watcher is injected into the next turn's status line as "you died (cause), items dropped at last position", which covers recovery after death.
+- A death is added to the next turn's status line as "you died (cause), items dropped at last position", which covers recovery after death. The death comes from the bot's own event feed, or from the log watcher, whichever reports it first.
 - **Alternative:** summarising old turns with an extra LLM call. Deferred, because it doubles the calls per player. The window plus team notes is tried first.
 
 ### 15. Resilience: retries, concurrency limit, reconnects
@@ -218,56 +314,93 @@ A 45-60 min run produces hundreds of turns per player, and every `view_status` o
   - A supervisor task polls each host's `/health` and watches the log watcher for kick and leave lines.
   - When a bot is gone, that player's loop pauses. The host is given a fixed time to reconnect, after which it is restarted with the same `--data-root`, and the player then resumes. Other players keep playing.
   - Each restart is a `recovery` record and is counted in the summary.
+  - **Session expiry:** the host closes an MCP session after 30 minutes without traffic. After any pause, or on a "missing or invalid session" error, the player's toolset reconnects before the player resumes.
 - **End conditions:** the orchestrator's main task waits on the first of these: time-box, verified dragon kill (decision 9), operator interrupt or LLM unavailable. It then cancels the agent tasks and runs the normal teardown.
 
 ### 16. Offline dry run and tests
 Graders probably have neither VPN access nor a Minecraft server, and "runs without errors" is a requirement.
-- `FakeMcpHost` is a small in-process MCP server that exposes the same tool names with canned results: pending, then settled actions, events with chat and whispers, and a `RESULT_NOT_RETRIEVED` case.
-- `FakeLlm` is an ADK `BaseLlm` that replays scripted responses: an intent plus a tool call, an empty-content tool call, two parallel calls, and malformed JSON.
-- `python -m mcteam run --dry-run --minutes 1` runs all 7 agents against these fakes, with no server, Bun or Lehmus. It writes a normal `run.jsonl` and summary.
+- **The fake toolset:**
+  - A set of Python function tools with the real mine-ai-mcp tool names and canned results: pending then settled actions, events with chat, whispers and outgoing messages, and a `RESULT_NOT_RETRIEVED` case.
+  - It takes the place of the MCP toolset, so the dry run skips only the MCP transport. Tasks 1.5 and 3.2 test the real transport.
+  - It is about half the work of a fake MCP server, and every callback, guard, filter, logger and the summary still runs.
+- **`FakeLlm`** is an ADK `BaseLlm` that replays scripted responses:
+  - a tool call with a valid rationale
+  - a tool call with an empty rationale
+  - a tool call with an over-long rationale
+  - two parallel calls
+  - malformed JSON
+- **The dry-run command:** `uv run python -m mcteam run --dry-run --minutes 1` runs all 7 agents against these fakes, with no server, Bun or Lehmus. It writes a normal `run.jsonl` and summary.
 - `pytest` covers the guards, the filter, the validator, SIM grading, the ladder mapping and redaction, all offline.
 - README explains both commands first, before the full setup.
 
 ## Priorities
 
-About 11 days remain (today is 7.12, the deadline is 18.12). Work is split into two tiers, and the stretch tier is cut first if time runs short.
+About 11 days remain (today is 7.12, the deadline is 18.12).
 - **Must ship:**
-  - groups 1-3
+  - groups 1–3
   - a minimal admin (group 4)
-  - logging, ladder and summary (5.1-5.5)
+  - logging, ladder and summary (5.1–5.5)
   - SIM (group 6)
+  - the position sampler and the no-map-access check (8.1, 8.5)
   - resilience, context and the dry run (group 9)
   - the launcher and the experiment runs (group 7)
 
   These cover every course requirement and the research question.
-- **Stretch:**
+- **Won't do unless time allows** after 16.12:
   - the web map and replay (8.2, 8.3)
   - the automated human-spectator setup (8.4)
   - the map documentation (8.6)
 
-  The terminal live view (5.6) and plots made from `run.jsonl` are enough for the report. The position sampler (8.1) is cheap and feeds plots, so it stays in the must-ship tier.
+  The terminal live view (5.6) and plots made from `run.jsonl` are enough for the report.
+- **Already cut:**
+  - the Node admin bot, unless the RCON gate fails (decision 7)
+  - the text-content intent mechanism (decision 5)
+  - SIM's merging of identical problems (decision 8)
+  - the fake MCP server, replaced by a fake toolset (decision 16)
+- **Number of players:** decided at the smoke run. The team drops to 3 only if the logs show LLM calls queueing behind the shared concurrency limit. Three players plus the admin, Proposer and Selector still meet the course minimum of 3 agents.
+- **Checkpoints:**
+
+  ```
+  8.12 ------ 12.12 ------ 13.12 | 14.12 | 15.12-16.12 | 17.12-18.12
+  parallel    FIRST FULL   feature| smoke |  experiment |  report,
+  tickets     4-PLAYER RUN freeze | +tune |  chain      |  slides
+  ```
+
+  - **12.12:** one real 10-minute run with all agents, even if rough, so integration problems surface while there is still time to fix them.
+  - **13.12:** feature freeze. After this, only bug fixes and tuning.
+- **Experiment series:**
+  - **Runs:** 30-minute time-boxed runs, 3 SIM-off baselines first, then 6–7 consecutive SIM-on runs. They are chained with a shell loop on a VPN-connected machine. One cycle takes about 35 minutes.
+  - **Baselines first,** so a cut-short block still has both conditions.
+  - **Optional:** one longer showcase run with the best harness, as a demo only, outside the data.
+  - **If too little happens:** if the smoke run shows almost nothing happens in 30 minutes, task 7.4 can raise `--minutes` to 45 before the series starts.
+- **Reporting:** a feasibility study with descriptive results. The metrics are fixed in proposal.md before the runs. Results are one row per run, with SIM journal excerpts and no significance claims. The limitations are stated up front: one seed, k = 1, no held-out split, few runs, and a small model.
 
 ## Risks / Trade-offs
 
 - [LiteLLM ↔ Lehmus ↔ Qwen tool-call format mismatch] → Task 1 is a connection test. Fallbacks are the responses bridge, then a custom `BaseLlm`.
 - [Lehmus only reachable on VPN] → All runs happen on VPN or campus. The launcher checks connectivity before starting the world.
-- [A weak model ignores the protocol (no intent, wrong tool, forgets to wait)] → Hard refusals with corrective error text, few tools per role, short prompts. Refusal counts are logged so SIM can target them.
-- [Qwen returns tool calls with empty text, so intent enforcement deadlocks] → Task 1.3 checks this first, and the `intent` argument fallback in decision 5 is ready.
+- [A weak model ignores the protocol (empty rationale, wrong tool, forgets to wait)] → Hard refusals with corrective error text, specialised tools only where a role needs them, short prompts. Refusal counts are logged so SIM can target them.
+- [The model writes vague rationales] → Rationales are still logged and linked to their actions. The report shows a sample, and SIM can target vague intents through refusal and drift metrics.
+- [About 21–25 tools per player is a lot for a small model] → Most are simple observation or movement tools. Task 7.4 trims the lists if the smoke run shows tool confusion.
+- [Blaze rods: mine-ai-mcp's own docs list fortress collection and exit as not yet fully qualified] → Expect step 7 to fail more often than earlier steps, and report it as a limitation of the game layer.
 - [The context window fills during long runs] → A rebuilt, windowed prompt per turn and a per-turn call cap (decision 14).
 - [Lehmus rate limits or outages with 7 concurrent agents] → A shared semaphore, backoff, and a clean end with `llm_unavailable` (decision 15).
 - [Bots kicked for chat spam] → A per-player chat rate limit in the role guard (decision 3).
 - [SIM memorises the fixed seed's map across runs] → A location-free optimizer digest plus a validator for coordinates and direction-distance phrases (decision 8).
 - [SIM widens tool access] → A fixed allowed-tool pool checked at startup and by the validator (decisions 3 and 8).
-- [Not enough time before 18.12] → Must-ship and stretch tiers (Priorities). The map is cut first.
+- [Not enough time before 18.12] → Must-ship and won't-do tiers, checkpoints and a feature freeze on 13.12 (Priorities).
 - [Graders cannot reach Lehmus or run a server] → Offline dry run and tests (decision 16).
-- [Five Mineflayer bots plus a server on one laptop] → Measure CPU and RAM in the first full run. If needed, give the server `-Xmx3G` and lower the view distance.
-- [Long runs and the deadline] → Time-boxed runs (proposed 45-60 min) give more SIM rounds. The ladder measures early progress anyway.
-- [Few SIM rounds, noisy outcomes] → Report results descriptively, compare against SIM-off baseline runs, and state the single-seed, k = 1 limitations.
+- [Four Mineflayer bots plus a server on one laptop] → Measure CPU and RAM in the first full run. If needed, give the server `-Xmx3G` and lower the view distance, but not below 8 chunks (decision 9).
+- [Long runs and the deadline] → 30-minute time-boxed runs give about 10 runs in a 6-hour block. The ladder measures early progress anyway.
+- [Few SIM rounds, noisy outcomes, no measurable effect] → This is a stated limitation, not a mitigated risk. The study is framed as feasibility with descriptive results, against 3 SIM-off baselines (Priorities).
+- [RCON whispers might not reach the bots as whisper events] → The gate test (task 4.1) decides early, and the Mineflayer admin bot is the documented fallback (decision 7).
+- [The MCP session expires during a long pause] → Reconnect the toolset after any pause, and on a session error (decision 15).
 - [The admin over-whispers and distracts players] → Cool-down per player, plus a spec rule to restate only the role and its immediate objective.
 - [Pre-scouted knowledge leaks in through teammates' "help"] → A validator rejects any harness or prompt text containing coordinate patterns or direction-distance phrases. Spec rule: knowledge level A.
-- [mine-ai-mcp updates break us] → Pin the commit, and record it in every run log.
+- [mine-ai-mcp updates break us] → Pin the commit, check it at every start, and record it in every run log (decision 11).
+- [GitHub is unavailable at run start] → Hosts run from the local clone made by `prepare-world`, so starting a host needs no GitHub access (decision 11).
 - [The sampler depends on mine-ai-mcp's internal SQLite schema] → Pinned commit, plus a column check at startup that fails fast after a commit bump.
-- [Offline mode lets anyone on the network join under any name, including a bot's or the admin's] → The server runs on the LAN only, with an enforced whitelist. The sender filter (decision 13) is the second layer, but it trusts names, so the whitelist is what stops impersonation.
+- [Offline mode lets anyone on the network join under any name, including a bot's] → The server runs on the LAN only, with an enforced whitelist, which also means nobody can join as `Server`. The sender filter (decision 13) is the second layer, but it trusts names, so the whitelist is what stops impersonation.
 - [An operator's knowledge from the map leaks into prompts or harness edits] → The map only shows in-run data, and the existing coordinate validator still rejects coordinate-bearing harness edits.
 - [Code-reuse rule for assignments 2+3] → Everything is written fresh in Python for this project. The old JS agent's ideas (SIM, intent trace) are reimplemented, not copied.
 
@@ -279,8 +412,17 @@ To roll back a bad harness evolution, restore `memory/harness.json` and `memory/
 
 ## Open Questions
 
-- Exact run time-box (45 vs 60 min, or open-ended for a final showcase run). This is a launcher setting and doesn't change the design.
-- Exact per-role tool lists beyond the common set. They get tuned in the first test runs.
-- Admin review cadence, cool-down and drift window values (N, M). They're configuration only.
-- Context window size K, the per-turn call cap and the LLM concurrency slots. They get tuned in the smoke runs.
-- Which intent mechanism Qwen needs (text content or the `intent` argument). Task 1.3 decides it.
+- **Tuning in task 7.4:**
+  - final per-role tool lists, starting from decision 3
+  - admin review cadence and cool-down
+  - the drift window (M, N), set from the hand-labelled agreement check
+  - the context window size K, the per-turn call cap and the LLM concurrency slots
+
+  All of these are configuration only.
+- **Number of players:** 4, or 3 if the smoke run shows the shared LLM limit is the bottleneck.
+- **Whisper path:** RCON or the fallback bot, decided by task 4.1.
+- **Still to verify:**
+  - whether Qwen fills in `rationale` reliably (task 1.3)
+  - how ADK's `McpToolset` passes on `structuredContent` (task 1.5)
+  - read-only access under WAL (task 8.1)
+  - Lehmus rate limits (smoke run)

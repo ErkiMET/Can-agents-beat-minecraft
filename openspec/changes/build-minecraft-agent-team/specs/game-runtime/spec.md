@@ -41,26 +41,34 @@ The runtime SHALL start one mine-ai-mcp host per player agent, each joined to th
 - **THEN** the runtime stops the whole stack and reports which bot failed, and no agent starts playing
 
 ### Requirement: Pinned external game layer
-The runtime SHALL use mine-ai-mcp at a fixed, recorded commit and SHALL NOT vendor its source code into this repository.
+The runtime SHALL use mine-ai-mcp at a fixed, recorded commit and SHALL NOT vendor its source code into this repository or patch it. Hosts SHALL run from a local, git-ignored clone prepared once, so starting a host needs no access to GitHub.
 
 #### Scenario: Commit is recorded per run
 - **WHEN** a run starts
 - **THEN** the run log records the mine-ai-mcp commit in use
 
+#### Scenario: Clone at the wrong commit
+- **WHEN** the local mine-ai-mcp clone is not at the pinned commit
+- **THEN** the runtime refuses to start the run and reports the expected and actual commits
+
 ### Requirement: Single start and stop command
-The whole stack SHALL be started with one command and stopped cleanly with one command or interrupt. The stack is the server, the mine-ai-mcp hosts, the admin bot and the agents.
+The whole stack SHALL be started with one command and stopped cleanly with one command or interrupt. The stack is the server, the mine-ai-mcp hosts, the position sampler and the agents, plus the fallback admin bot if it is in use.
 
 #### Scenario: Clean shutdown
 - **WHEN** the operator interrupts a running run
-- **THEN** all agents, hosts, the admin bot and the server stop, the run log is closed with a summary, and no orphan processes remain
+- **THEN** all agents, hosts and the server stop, the run log is closed with a summary, and no orphan processes remain
 
 ### Requirement: Run end conditions
-A run SHALL end when its time-box expires, when the dragon is verified as killed, or when the operator interrupts it. Each run's summary SHALL record which condition ended it.
+A run SHALL end when its time-box expires, when the dragon is verified as killed, when the operator interrupts it, or when the LLM stays unavailable after all retries. The time-box defaults to 30 minutes. Each run's summary SHALL record which condition ended it as exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`.
 
 #### Scenario: Time-box expires
-- **GIVEN** a run started with a 45-minute time-box
-- **WHEN** 45 minutes have passed
-- **THEN** every agent loop is stopped, the stack is torn down, and the summary records the end reason as time-box
+- **GIVEN** a run started with the default 30-minute time-box
+- **WHEN** 30 minutes have passed
+- **THEN** every agent loop is stopped, the stack is torn down, and the summary records the end reason as `time_box`
+
+#### Scenario: LLM unavailable
+- **WHEN** LLM requests keep failing beyond the configured limit after all retries
+- **THEN** the run ends cleanly and the summary records the end reason as `llm_unavailable`
 
 #### Scenario: Dragon killed
 - **WHEN** the dragon kill is verified from game evidence

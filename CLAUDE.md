@@ -20,11 +20,11 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 ## System at a glance
 
-- **4 player agents** with fixed roles: Gatherer, Miner-Smith, Portal-Nether and Pearls-Navigator.
-  - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25578.
-  - Each player sees only its role's tools, via an ADK `tool_filter` plus a callback guard.
-  - Players coordinate only through public in-game chat.
-- **Admin agent:** a supervisor with its own Node.js Mineflayer bot in spectator mode. It observes read-only. Its only game action is `whisper(player, text)`, used to correct role drift.
+- **4 player agents** with fixed roles: Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`) and Pearls-Navigator (`Vihreakuula`).
+  - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25578, in that order. Bot names live only in the role definitions, and everything else is derived from them.
+  - Each player sees only its role's tools, via an ADK `tool_filter` plus a callback guard. The basic survival, observation, hand-over and portal-travel tools are common to all roles. Only specialised ladder actions are role-specific (design decision 3).
+  - Players coordinate only through public in-game chat. The loop labels each chat line with the sender's role.
+- **Admin agent:** a supervisor with no bot of its own. It observes read-only, from the orchestrator's trace, the status cache and server-log chat. Its only game action is `whisper(player, text)`, sent as RCON `msg` (it arrives from `Server`) and used to correct role drift. If the RCON gate test fails, a fallback Mineflayer bot sends whispers (design decision 7).
 - **Proposer and Selector agents:** they run between runs and evolve the players' harness with SIM (Self-Improvement Memory, arXiv 2611.18856). Players see only the harness, never the SIM history.
 - **Orchestration** has two levels: in-game group chat with a supervisor, and a propose → select pipeline between runs.
 - **Model:** all agents use `Qwen3.8-Flash-Next-NVFP4` on Lehmus AI, through ADK's LiteLLM wrapper (OpenAI-compatible).
@@ -38,8 +38,8 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 - **Secrets:** the Lehmus API key lives only in `.env`, which is git-ignored. Never print, log, commit or hard-code it, and never read `.env` back into the conversation. Logs pass through a redaction filter.
 - **Public repo:** course documents (`*.odt`, `*.pdf`, `*.docx`, `*.pptx`) and the `mine-ai-mcp-main/` checkout are git-ignored. Check `git status` before committing.
 - **No pre-scouted knowledge:** no prompt, note, harness edit or memory may contain coordinates, routes or structure locations from the mine-ai-mcp dataset, seed maps or anything outside the current run. The team chose "knowledge level A" deliberately.
-- **mine-ai-mcp** is an external, pinned dependency, run with `bunx github:aibengineering/mine-ai-mcp#<commit>`. Don't copy its source into this repo and don't patch it.
-- **Intent before action:** every game-changing tool call must be preceded by a one-line intent. This is enforced in code, not just in prompts. Intents go to the run log and live view, never to game chat.
+- **mine-ai-mcp** is an external dependency, pinned to commit `95fe7572f8931f8afb4e002d9fac165ad2858f72`. `prepare-world` clones it into the git-ignored `server/mine-ai-mcp/`, and hosts run from there with `bun`. Every run checks the clone's commit. Don't copy its source into the tracked repo, and don't patch it.
+- **Intent before action:** every tool call must carry a one-line intent in mine-ai-mcp's required `rationale` argument (1–200 characters). It is enforced in code: an empty or over-long rationale is refused, and there is one game action per model response. Intents go to the run log and live view, never to game chat.
 - **Weak-model design:** prefer hard checks in code (callbacks, validators, thresholds) over trusting the model to follow instructions.
 
 ## mine-ai-mcp facts that shape the code
@@ -48,16 +48,21 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
   - Submit with `submission_id` and a short `wait_timeout_ms`. If the result is `pending`, poll `wait_for_action` (at most 120 s per call).
   - A new action is refused with `RESULT_NOT_RETRIEVED` until the previous result has been read.
   - Set the MCP HTTP timeout above the longest wait.
-- **`read_recent_events` advances that bot's read cursor.** The admin must never call it on a player's host. Use `view_status` or `query_bot_data` instead.
-- **`send_message` is public chat only** and rejects text starting with `/`. Whispers can be received (event channel `whisper`) but not sent through mine-ai-mcp. That's why the admin has its own bot.
+- **`read_recent_events` advances that bot's read cursor.** Only the player loop calls it, once per turn in JSON mode. The model never gets the tool, and the admin never connects to a player's host.
+- **`send_message` is public chat only** and rejects text starting with `/`. Whispers can be received (event channel `whisper`) but not sent through mine-ai-mcp, so the admin whispers over RCON instead. A bot's own chat comes back with `direction: "outgoing"`, and the sender filter drops it.
+- **Sessions** are closed after 30 minutes without traffic. Reconnect the toolset after a pause.
+- **The host flag is `--listen-port`.** Each bot's database is `<data-root>/<world-id>/bots/<bot-id>/bot-data.sqlite`, in WAL mode.
 - **`note_save` and `note_read` are private to each bot and persistent.** Shared team notes are our own run-scoped tool. Each run gives every host a fresh `--data-root`.
-- **Requirements:** Bun 1.4+, Java 21 for the server, and the University network or VPN for Lehmus.
+- **Requirements:** uv, Python 3.12+, Bun 1.4+, Java 21 for the server, and the University network or VPN for Lehmus. Node 24.15+ is needed only if task 1.4 finds the host needs it.
 
 ## Commands
 
 - `openspec list` / `openspec status --change build-minecraft-agent-team`: show plan state.
 - `openspec validate build-minecraft-agent-team --strict`: validate the change after editing it.
-- Planned, not yet implemented (see `design.md` decision 11): `python -m mcteam prepare-world` and `python -m mcteam run [--minutes N] [--sim on|off]`.
+- Planned, not yet implemented (see `design.md` decision 11):
+  - `uv run python -m mcteam prepare-world`
+  - `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, where `--minutes` defaults to 30
+  - `uv run pytest`
 
 ## Logs
 
