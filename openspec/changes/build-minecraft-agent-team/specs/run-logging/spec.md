@@ -7,7 +7,7 @@ Records everything the agents intend, do and say during a run, scores the run's 
 ## ADDED Requirements
 
 ### Requirement: Structured run log
-Every run SHALL write one append-only structured log of timestamped records with a type field. It covers run start (configuration, roles, mine-ai-mcp commit, model, SIM snapshot), player intents, tool calls and results, public chat, admin whispers, game events such as deaths and advancements, and the run summary.
+Every run SHALL write one append-only structured log of timestamped records with a type field. It covers run start (configuration, roles, mine-ai-mcp commit, model, SIM snapshot), player intents, tool calls and results, public chat (including chat filtered out before reaching the agents), admin whispers, game events such as deaths and advancements, bot positions and explored areas for the world view, and the run summary.
 
 #### Scenario: Action is traceable
 - **WHEN** a player takes an action
@@ -67,7 +67,12 @@ At the end of every run, including runs that are interrupted or time-boxed, the 
 - failed tool calls by error
 - refused actions (no intent, out-of-role, commands)
 - admin whispers per player
+- filtered chat and whispers by sender
 - whether SIM was enabled
+
+#### Scenario: Filtered messages are counted
+- **WHEN** a human spectator sent three chat messages during a run
+- **THEN** the summary reports three filtered messages from that sender
 
 #### Scenario: Interrupted run
 - **WHEN** the operator stops a run early

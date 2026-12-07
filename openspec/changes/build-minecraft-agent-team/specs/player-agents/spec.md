@@ -47,6 +47,22 @@ Players SHALL coordinate with each other only through the in-game public chat, b
 - **WHEN** the Miner-Smith posts in chat that it needs 3 obsidian
 - **THEN** the other players can read that message in their next observation of chat events
 
+### Requirement: Players only hear their team
+Before a player's model sees chat or whisper events, the system SHALL remove every public chat message whose sender is not one of the four player bots, and every whisper whose sender is not the admin bot. This is enforced in code, not by instructions. Removed messages SHALL be recorded in the run log as filtered, with their sender.
+
+#### Scenario: Human writes in chat
+- **GIVEN** a human spectator is in the world
+- **WHEN** the human sends a public chat message
+- **THEN** no player's model receives it, and the run log records it as filtered with the human's name as sender
+
+#### Scenario: Fake admin whisper
+- **WHEN** anyone other than the admin bot whispers a player
+- **THEN** that player's model does not receive the whisper, and the run log records it as filtered
+
+#### Scenario: Teammate chat passes
+- **WHEN** the Miner-Smith's bot sends a public chat message
+- **THEN** the other players receive it as usual
+
 ### Requirement: Long-running actions are awaited
 A player SHALL follow each submitted game action until it settles. While it is pending, the player waits for it, checks its progress or cancels it based on evidence. It SHALL NOT start another foreground action until the previous result has been retrieved.
 

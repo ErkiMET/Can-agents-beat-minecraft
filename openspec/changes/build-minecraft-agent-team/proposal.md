@@ -15,6 +15,8 @@ The AI Engineering group project (deadline 18.12.2026) requires a fully agentic 
   - During a run, players share notes through mine-ai-mcp's `note_save` and `note_read`.
   - Between runs, SIM is kept by a **Proposer** agent and a **Selector** agent. They edit the players' harness (prompts, role instructions, tool filters) and record each problem, edit, prediction, observed outcome and provenance.
 - **Run logging and metrics:** every run writes a structured log. Progress is scored on the paper's 13-step ladder (stone tools to Ender Dragon), checked against the server log rather than agent claims.
+- **World view:** operators can watch the bots on a live 2D top-down map with trails and death and ladder markers. The map is fed by a read-only sampler of each host's SQLite status and can replay finished runs. Operators can also join the LAN server with their own Minecraft client in spectator mode. The server stays vanilla.
+- **Sender filter:** players and the admin only receive chat from the four player bots and whispers from the admin bot. Anything else, such as a human spectator's chat, is filtered in code and logged.
 - **No pre-scouted knowledge:** no prompt, note or memory may contain coordinates or routes taken from the mine-ai-mcp dataset or any seed map.
 - **Repo hygiene:** the repo will be public, so the Lehmus API key lives only in `.env`. The course documents and the `mine-ai-mcp-main/` checkout are git-ignored.
 
@@ -30,6 +32,7 @@ The AI Engineering group project (deadline 18.12.2026) requires a fully agentic 
 - `admin-supervisor`: the admin agent and its spectator bot. Covers what the admin may observe, the whisper-only action surface, and how role drift is detected and corrected.
 - `sim-memory`: Self-Improvement Memory between runs. Covers the problem, attempt and outcome record, the Proposer and Selector agents, predictions checked against the next run, and how the evolved harness is applied to the players.
 - `run-logging`: per-run structured logs and the live view of intents, actions, chat, whispers and events. Also the 13-step ladder metric verified from the server log, and the run summary used by SIM and the report.
+- `world-view`: the operator-only visual view of the run. Covers position sampling without side effects, the live and replayable 2D map per dimension, the rule that the map shows only in-run knowledge, and the whitelisted human spectator.
 
 ### Modified Capabilities
 _None. This is the first change in an empty project._

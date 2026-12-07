@@ -105,7 +105,7 @@ Foreground calls are sent with a bounded `wait_timeout_ms` (default 5000) and a 
 A log watcher tails the server's `latest.log` for advancements, deaths and chat. Ladder steps map to vanilla advancements where one exists, for example "Acquire Hardware" for iron, "We Need to Go Deeper" for the Nether, "Eye Spy" for the stronghold, "The End?" and "Free the End". Steps without a matching advancement are checked by inventory snapshots: the orchestrator calls `view_status` on each player host periodically and logs the result. Agent claims are never used.
 
 ### 10. Run log: JSON Lines plus a minimal live view
-`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `sim`, `summary`}. The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers and anything matching the key pattern before writing.
+`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `position`, `explored`, `sim`, `summary`}. `chat` and `whisper` records carry `filtered: true` when the sender filter (decision 13) kept them from the agents. `position` and `explored` feed the world view (decision 12). The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers and anything matching the key pattern before writing.
 
 ### 11. Process supervision in one launcher
 `python -m mcteam run` performs the full sequence:
@@ -114,11 +114,47 @@ A log watcher tails the server's `latest.log` for advancements, deaths and chat.
 3. starts the server and waits for "Done"
 4. starts 4 mine-ai-mcp hosts (`bunx github:aibengineering/mine-ai-mcp#<commit>`) on ports 25575-25578, each with a fresh `--data-root`, and waits on `/health`
 5. starts the admin bot and sets spectator mode over RCON
-6. runs the agents
-7. writes the summary
-8. tears everything down in reverse order
+6. starts the position sampler and the map server (decision 12)
+7. runs the agents
+8. writes the summary
+9. tears everything down in reverse order
 
 Ctrl-C triggers the same teardown. The pristine world is generated once by a `prepare-world` command.
+
+### 12. World view: a 2D map fed by a read-only SQLite sampler, plus a human spectator
+Operators need to see where the bots are and how they move. The server stays **vanilla 1.21.4**, so the view is built from data we already have rather than from server plugins.
+
+- **Sampler:**
+  - Every mine-ai-mcp host keeps a SQLite database in its `--data-root`. Its `bot_status` table holds `dimension`, `x`, `y`, `z`, `yaw`, `health` and `food`, refreshed on events and by a one-second heartbeat. Its `frontier_chunks` table holds the chunks the bot has observed, keyed by dimension.
+  - Every 2 s (configurable), the orchestrator opens each database **read-only** (`mode=ro`), reads `bot_status` and writes one `position` record per bot. When `frontier_chunks` gains rows, it writes `explored` records with the new chunk keys.
+  - It makes no MCP calls, so it never advances the `read_recent_events` cursor and never occupies a bot's action queue.
+- **Map server:**
+  - A small HTTP server in the orchestrator process serves one static page. The page gets `run.jsonl` records through Server-Sent Events.
+  - Live view tails the current run. Replay loads a finished run's file and adds a time slider.
+  - It draws a canvas per dimension with bot markers, trails, shading for explored chunks, death and ladder markers from the log watcher (decision 9), and a side feed of latest intents, chat and whispers.
+  - It binds to `127.0.0.1` by default. LAN binding is an explicit option.
+- **Human spectator:**
+  - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the four player bots, the admin bot and the operators' accounts.
+  - The log watcher sees an operator join and the runtime runs `gamemode spectator <name>` over RCON. The operator then uses `/spectate <bot>`.
+  - Non-bot names are excluded from ladder, death and chat metrics.
+- **Why:**
+  - It reuses the run log, so live view, replay and report figures all come from one source.
+  - It needs no server mod, no 1.21.4 render support and no GPU.
+- **Coupling:** the sampler reads mine-ai-mcp's internal tables. This is acceptable because the commit is pinned. A schema check at startup (the expected columns exist) fails fast if a commit bump changes them.
+- **Alternatives:**
+  - squaremap, BlueMap or Dynmap: rejected, because they need a Paper or Fabric server and we keep vanilla.
+  - prismarine-viewer on a camera bot: rejected, because 1.21.4 support is uncertain, it is heavy on a laptop that already runs five bots, and it gives one bot's view rather than the team overview.
+  - Polling `view_status` over MCP: rejected, because it adds tool traffic to every host and gives no explored-chunk history.
+
+### 13. Sender filter on chat and whispers
+- Players read chat through `read_recent_events`, so an ADK `after_tool_callback` on that tool rewrites the result before the model sees it:
+  - It keeps `chat` events only when `username` is one of the four player bots.
+  - It keeps `whisper` events only when `username` is the admin bot.
+  - The host is called in JSON mode so the callback filters structured events rather than rendered text.
+- The admin's `read_team_chat` applies the same chat rule.
+- Every removed event is logged as `chat`/`whisper` with `filtered: true`. The summary counts them by sender.
+- **Why:** human spectators share the server, and in offline mode any name can join. Filtering in code keeps the agents' inputs to the team and the admin regardless of who else is present. The filtered records are also evidence for later safety evaluation.
+- **Limit:** this does not protect against injection relayed by a teammate bot. Safety evaluation of bot-to-bot injection is planned as a separate capability.
 
 ## Risks / Trade-offs
 
@@ -131,6 +167,9 @@ Ctrl-C triggers the same teardown. The pristine world is generated once by a `pr
 - [The admin over-whispers and distracts players] → Cool-down per player, plus a spec rule to restate only the role and its immediate objective.
 - [Pre-scouted knowledge leaks in through teammates' "help"] → A validator rejects any harness or prompt text containing coordinate patterns. Spec rule: knowledge level A.
 - [mine-ai-mcp updates break us] → Pin the commit, and record it in every run log.
+- [The sampler depends on mine-ai-mcp's internal SQLite schema] → Pinned commit, plus a column check at startup that fails fast after a commit bump.
+- [Offline mode lets anyone on the network join under any name, including a bot's or the admin's] → The server runs on the LAN only, with an enforced whitelist. The sender filter (decision 13) is the second layer, but it trusts names, so the whitelist is what stops impersonation.
+- [An operator's knowledge from the map leaks into prompts or harness edits] → The map only shows in-run data, and the existing coordinate validator still rejects coordinate-bearing harness edits.
 - [Code-reuse rule for assignments 2+3] → Everything is written fresh in Python for this project. The old JS agent's ideas (SIM, intent trace) are reimplemented, not copied.
 
 ## Migration Plan

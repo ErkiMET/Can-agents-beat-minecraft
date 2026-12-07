@@ -1,6 +1,6 @@
 # Tasks
 
-Groups 2-6 can be built in parallel once group 1 is done. Group 7 needs all of them.
+Groups 2-6 and 8 can be built in parallel once group 1 is done (group 8 also needs 5.1 and 5.3). Group 7 needs all of them.
 
 ## 1. Foundation and connection test
 
@@ -12,7 +12,7 @@ Groups 2-6 can be built in parallel once group 1 is done. Group 7 needs all of t
 
 ## 2. Game runtime
 
-- [ ] 2.1 Add a `prepare-world` command that downloads the 1.21.4 server jar, writes `server.properties` (seed 97996358, difficulty easy, online-mode false, RCON enabled with a password from `.env`), generates the world once and archives it to `worlds/seed-97996358.tar`, and verify that the archive exists and the server log shows the seed
+- [ ] 2.1 Add a `prepare-world` command that downloads the 1.21.4 server jar, writes `server.properties` (seed 97996358, difficulty easy, online-mode false, `white-list=true`, `enforce-whitelist=true`, RCON enabled with a password from `.env`) and a whitelist of the bot names plus the operator accounts from configuration, generates the world once and archives it to `worlds/seed-97996358.tar`, and verify that the archive exists and the server log shows the seed
 - [ ] 2.2 Implement world reset (restore the pristine archive into the server directory), and verify with a test that a modified world directory is replaced by the archive contents
 - [ ] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
 - [ ] 2.4 Implement the mine-ai-mcp host manager (N hosts on ports 25575+, a fresh `--data-root` per run, pinned commit, `/health` wait, stack shutdown if any host fails), and verify by starting 4 hosts and seeing 4 bots online
@@ -28,6 +28,7 @@ Groups 2-6 can be built in parallel once group 1 is done. Group 7 needs all of t
 - [ ] 3.5 Implement the async action wrapper (automatic `submission_id`, bounded `wait_timeout_ms`, MCP HTTP timeout of 180 s, helpful `RESULT_NOT_RETRIEVED` message), and verify in-game that a long `collect_block` goes pending → `wait_for_action` → settled without errors
 - [ ] 3.6 Implement `team_note_save` and `team_note_read` as run-scoped function tools, and verify with a test that notes are shared between two players and empty in a new run
 - [ ] 3.7 Implement the player loop (observe → intent → action → result, stop on a stop signal), and verify that one player alone collects at least 3 logs in a short in-game test
+- [ ] 3.8 Implement the sender filter (`after_tool_callback` on `read_recent_events`, JSON mode; keep chat only from the four player bots and whispers only from the admin bot; log removed events as `filtered`) and apply the same chat rule in the admin's `read_team_chat`. Verify with unit tests on sample event payloads, and in-game that a human's chat line is logged as filtered and absent from the player's tool result
 
 ## 4. Admin supervisor
 
@@ -63,6 +64,15 @@ Groups 2-6 can be built in parallel once group 1 is done. Group 7 needs all of t
 - [ ] 7.4 Tune the per-role tool lists and the admin cadence and cool-down from the smoke-run logs, and record the final values in design.md, replacing the open questions
 - [ ] 7.5 Run the experiment series (SIM-off baselines plus consecutive SIM-on runs, time-boxed), and verify that every run has a summary and that `memory/sim.md` shows the attempts with fixed and missed outcomes
 - [ ] 7.6 Produce report inputs from the run summaries (ladder-per-run table, deaths by cause, SIM journal excerpt, agents table content for the `.pptx`), and verify that the numbers match the run logs
+
+## 8. World view
+
+- [ ] 8.1 Implement the position sampler (read-only SQLite on each host's `--data-root`, `position` records every 2 s, `explored` records for new `frontier_chunks` rows, startup column check). Verify with a test against a fixture database, and in-game that a player's `read_recent_events` still returns all unread events after a minute of sampling
+- [ ] 8.2 Implement the map server and page (SSE stream of `run.jsonl`, one canvas per dimension, markers, trails, explored shading, death and ladder markers, intent/chat/whisper feed, binds to 127.0.0.1 unless LAN is configured). Verify during a run that a bot's movement appears within a few seconds and that a dimension change moves its marker to the other map
+- [ ] 8.3 Add replay of a finished run with a time slider, and verify on a recorded run that the trails, deaths and ladder steps match the log and that the slider shows positions at the chosen time
+- [ ] 8.4 Put whitelisted operator accounts into spectator mode over RCON when they join, and exclude non-bot names from ladder, death and chat metrics. Verify in-game that an operator lands in spectator mode, that a non-whitelisted name is refused, and that the operator's advancement does not mark a ladder step
+- [ ] 8.5 Check that no agent tool list, prompt or harness contains map data or a map URL, and verify with a test over the built agent definitions
+- [ ] 8.6 Document how to open the map and join as a spectator in README.md, and verify by following the steps during a smoke run
 
 ## Workflow follow-up
 

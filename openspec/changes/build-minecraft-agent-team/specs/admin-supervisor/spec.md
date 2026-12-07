@@ -16,6 +16,10 @@ The admin SHALL have its own bot in the world, in spectator mode, so it can hear
 ### Requirement: Read-only observation of players
 The admin SHALL observe public chat, the players' logged intents and each player's status. Observing SHALL NOT change any player's state, including that player's unread chat and event feed.
 
+#### Scenario: Chat from outside the team
+- **WHEN** a public chat message comes from a sender that is not one of the four player bots
+- **THEN** the admin's model does not receive it, and the run log records it as filtered
+
 #### Scenario: Player still sees its events
 - **GIVEN** the admin has read a player's recent status
 - **WHEN** that player next reads its chat and events
