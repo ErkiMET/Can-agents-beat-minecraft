@@ -64,6 +64,16 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
   - `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, where `--minutes` defaults to 30
   - `uv run pytest`
 
+## Git workflow
+
+Every change reaches `main` through a pull request:
+
+1. Branch from an up-to-date `main`, one branch per issue: `git switch -c <issue-number>-<slug>`.
+2. Push the branch and open a PR. Fill in the template: `Closes #<issue>` and the `tasks.md` items the PR ticks.
+3. Merge with `gh pr merge <pr> --merge --delete-branch` once the user approves.
+
+A checked-in hook (`.claude/hooks/block_push_to_main.py`) refuses any `git push` that would update `main`. When it fires, push a branch instead.
+
 ## Logs
 
 Every run writes `runs/<timestamp>/run.jsonl`, the analysis output for the report. Keep the schema stable: add fields, never rename them. Record types and summary fields are defined in `specs/run-logging/spec.md` and design decision 10.
