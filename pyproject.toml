@@ -1,17 +1,25 @@
 [project]
 name = "can-agents-beat-minecraft"
 version = "0.1.0"
-description = "Add your description here"
+description = "A team of Google ADK agents that tries to beat Minecraft through mine-ai-mcp"
 readme = "README.md"
 authors = [
     { name = "Kalle Alasaarela", email = "kalle.alasaarela@student.oulu.fi" }
 ]
-requires-python = ">=3.14"
-dependencies = []
-
-[project.scripts]
-can-agents-beat-minecraft = "can_agents_beat_minecraft:main"
+requires-python = ">=3.12"
+dependencies = [
+    "google-adk>=2.16.0",
+    "litellm>=1.112.2",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mcteam"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
