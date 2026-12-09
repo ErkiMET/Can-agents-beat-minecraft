@@ -24,3 +24,16 @@ def test_sensible_rationale_passes(rationale):
 ])
 def test_bad_rationale_fails(rationale):
     assert not check.sensible_rationale(rationale)
+
+
+@pytest.mark.parametrize("reply", [
+    "The bot is at x = -39.5, y = 68, z = 5.5.",
+    "Position: (-40, 68, 5)",
+])
+def test_mentions_position_passes(reply):
+    assert check.mentions_position(reply, {"x": -39.5, "y": 68, "z": 5.5})
+
+
+@pytest.mark.parametrize("reply", ["The bot is at x = -39.5.", "I don't know.", "x=12, z=7"])
+def test_mentions_position_fails(reply):
+    assert not check.mentions_position(reply, {"x": -39.5, "y": 68, "z": 5.5})

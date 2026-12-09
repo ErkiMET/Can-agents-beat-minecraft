@@ -1,14 +1,20 @@
-"""Task 1.3: check Qwen on Lehmus through ADK + LiteLLM (design decisions 1 and 5).
+"""Tasks 1.3 and 1.5: check Qwen on Lehmus through ADK + LiteLLM (design decisions 1 and 5).
 
 Runs one plain chat call, one tool call, and 10 tool calls that must fill a required
-`rationale`. Exits non-zero if any check fails. Needs the University network or VPN.
+`rationale`. Then one agent with an `McpToolset` calls `view_status` on a live
+mine-ai-mcp host (MCP_URL, default port 25575) and must report the bot's position.
+Exits non-zero if any check fails. Needs the University network or VPN.
 
-    uv run python scripts/check_lehmus.py
+    uv run python scripts/check_lehmus.py         # all checks
+    uv run python scripts/check_lehmus.py mcp     # only the live host check
 """
 
 import asyncio
+import json
 import os
+import re
 import sys
+import urllib.request
 
 TRIALS = 10
 NEEDED = 9
@@ -49,6 +55,49 @@ async def ask(agent, text: str) -> tuple[str, list]:
     return reply.strip(), calls
 
 
+def mentions_position(reply: str, pos: dict) -> bool:
+    """True if the reply names numbers within one block of the bot's x and z."""
+    nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", reply)]
+    return all(any(abs(n - pos[k]) <= 1 for n in nums) for k in ("x", "z"))
+
+
+async def check_mcp(model) -> bool:
+    """Task 1.5: an agent calls view_status through McpToolset and reports the position."""
+    from google.adk.agents import Agent
+    from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
+    from mcp.client import streamable_http
+
+    # The host's tools/list is over the SDK's 1 MB SSE event limit, and ADK cannot pass the setting.
+    # shortcut: patches the SDK default, move into the player toolset factory in task 3.2.
+    streamable_http.streamable_http_client.__wrapped__.__kwdefaults__["max_sse_event_size"] = None
+    url = os.environ.get("MCP_URL", "http://127.0.0.1:25575/mcp")
+    with urllib.request.urlopen(url.removesuffix("/mcp") + "/health", timeout=5) as r:
+        pos = json.load(r)["minecraft"]["position"]
+    seen = []  # what ADK hands the model as the tool result
+
+    def capture(tool, args, tool_context, tool_response):
+        seen.append(tool_response)
+
+    toolset = McpToolset(
+        connection_params=StreamableHTTPConnectionParams(url=url, timeout=30),
+        tool_filter=["view_status"],
+    )
+    agent = Agent(
+        name="observer", model=model, tools=[toolset], after_tool_callback=capture,
+        instruction='Call view_status once with response_format "json" and a rationale, '
+                    "then answer with the bot's x, y and z position.",
+    )
+    try:
+        reply, calls = await ask(agent, "Where is the bot right now?")
+    finally:
+        await toolset.close()
+    print(f"view_status args: {calls[0].args if calls else None}")
+    print(f"tool result keys as ADK passes them: {list(seen[0]) if seen else None}")
+    print(f"tool result (first 300 chars): {json.dumps(seen[0])[:300] if seen else None}")
+    print(f"agent answer: {reply[:200]!r}  (health says {pos})")
+    return bool(calls) and calls[0].name == "view_status" and mentions_position(reply, pos)
+
+
 async def main() -> int:
     from dotenv import load_dotenv
     from google.adk.agents import Agent
@@ -66,6 +115,10 @@ async def main() -> int:
         temperature=0.2,
         timeout=60,  # fail fast off VPN instead of hanging
     )
+    if sys.argv[1:] == ["mcp"]:
+        ok = await check_mcp(model)
+        print("PASS" if ok else "FAIL")
+        return 0 if ok else 1
     ok = True
 
     chat = Agent(name="chat", model=model, instruction="Answer briefly.")
@@ -86,6 +139,7 @@ async def main() -> int:
         print(f"tool call {i + 1}: {'ok ' if fine else 'BAD'} {args}")
     print(f"tool calls with a sensible rationale: {good}/{TRIALS} (need {NEEDED})")
     ok &= good >= NEEDED
+    ok &= await check_mcp(model)
 
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
