@@ -46,6 +46,8 @@ Each agent uses `LiteLlm(model="openai/<model id>", api_base=<Lehmus /v1>, api_k
 - **First task:** a connection test with one agent, one Lehmus call and one MCP tool call. It decides this before anything is built on top. The test also confirms that Qwen fills in the required `rationale` argument reliably, at least 9 of 10 calls (decision 5).
 - **Sampling settings:** temperature and other sampling parameters are set explicitly in configuration and recorded in `run_start`.
 - **Result (task 1.3, 2026-12-09):** plain chat and tool calling both work through chat completions, with `api_base` ending in `/v1`. No fallback was needed.
+- **Result (task 1.4, 2026-12-09):** with Bun 1.4.5, `bun install --frozen-lockfile` and a host started with `--listen-port 25575` give `GET /health` 200 `ok: true`. The host ran with no `node` on its `PATH`, so it **needs Bun only, not Node**. The whitelist must hold the bots' offline-mode UUIDs: `whitelist add` over RCON stores the online UUID, and the bot is then kicked as not whitelisted.
+- **Result (task 1.5, 2026-12-09):** an agent with `McpToolset` (`tool_filter=["view_status"]`) called `view_status` with `response_format: "json"` and reported the bot's exact position. ADK passes the whole `CallToolResult` to the model as a dict: `{"content": [], "structuredContent": {"response": {"format": "json", "data": {...}}, "notifications": ...}, "isError": false}`, so `structuredContent` reaches the model unchanged. The host's `tools/list` response is larger than the MCP SDK's default 1 MB SSE event limit, and ADK cannot pass `max_sse_event_size`, so the toolset lifts that SDK default (`streamable_http_client`) before connecting.
 
 ### 2. One process, one ADK `Runner` per agent, concurrent with asyncio
 An orchestrator process creates the 7 agents. During a run, the 4 player loops and the admin loop run as concurrent asyncio tasks, each with its own ADK session. Each loop drives its agent turn by turn: observe → intent → tool call → result. A run ends on time-box, dragon kill, interrupt or LLM unavailable (decision 15). After the run, the orchestrator calls the Proposer and then the Selector (when SIM is enabled).
@@ -424,6 +426,5 @@ To roll back a bad harness evolution, restore `memory/harness.json` and `memory/
 - **Number of players:** 4, or 3 if the smoke run shows the shared LLM limit is the bottleneck.
 - **Whisper path:** RCON or the fallback bot, decided by task 4.1.
 - **Still to verify:**
-  - how ADK's `McpToolset` passes on `structuredContent` (task 1.5)
   - read-only access under WAL (task 8.1)
   - Lehmus rate limits (smoke run)
