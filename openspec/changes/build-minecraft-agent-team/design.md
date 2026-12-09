@@ -78,6 +78,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 - **The names don't say the role.** Each player's instructions list the teammates as name = role, and every chat line the loop puts into a prompt carries the sender's role (decision 13).
 
 **Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
+- **Result (task 3.1, 2026-12-09):** all 25 pool tools exist in the pinned host's `tools/list` (snapshot in `tests/host_tools.txt`); it exposes no `debug_*` tools. `memory/harness.json` holds per-role `instructions`, `add_tools` and `remove_tools` over the base lists in `src/mcteam/roles.py`. Startup refuses an added tool outside the pool and a removed portal-entry or end-game tool.
 
 | Role | Tools |
 |---|---|

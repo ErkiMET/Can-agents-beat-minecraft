@@ -53,12 +53,12 @@
   - shuts the stack down if any host fails
 
   Verify by starting 4 hosts with no GitHub access (for example with the network off for this check only) and seeing 4 bots online, and with a test that a clone at the wrong commit is refused.
-- [ ] 2.5 Implement `.env` loading with fail-fast on a missing key, and verify with a test that a missing `LEHMUS_API_KEY` stops startup with a message naming the variable
+- [x] 2.5 Implement `.env` loading with fail-fast on a missing key, and verify with a test that a missing `LEHMUS_API_KEY` stops startup with a message naming the variable
 - [ ] 2.6 Document server preparation and requirements in README.md: Java 21, Bun 1.4+, uv, VPN, plus Node 24.15+ if 1.4 found the host needs it. Use the `uv run` commands. Verify the steps by following them on a clean checkout.
 
 ## 3. Player agents
 
-- [ ] 3.1 Write the four role definitions and the base harness `memory/harness.json`. Each role definition has its instructions, its bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`), the team list (name = role) and its tool allow-list from the table in design decision 3. Also write the allowed-tool pool constant. The instructions include the shield guidance: the Miner-Smith crafts shields for the team, and Portal-Nether and Pearls-Navigator use `allow_without_shield` when they have none.
+- [x] 3.1 Write the four role definitions and the base harness `memory/harness.json`. Each role definition has its instructions, its bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`), the team list (name = role) and its tool allow-list from the table in design decision 3. Also write the allowed-tool pool constant. The instructions include the shield guidance: the Miner-Smith crafts shields for the team, and Portal-Nether and Pearls-Navigator use `allow_without_shield` when they have none.
 
   Verify with tests that:
   - each role's tool list contains only tool names the pinned host exposes, within the pool
