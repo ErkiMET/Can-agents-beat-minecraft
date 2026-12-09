@@ -28,7 +28,7 @@
   - add `.env.example` with `LEHMUS_API_KEY`, `LEHMUS_BASE_URL` and `MODEL=Qwen3.8-Flash-Next-NVFP4`
 
   Verify that `uv sync` and `uv run python -c "import mcteam"` succeed.
-- [ ] 1.3 Write `scripts/check_lehmus.py`, which makes one plain chat call and one tool-calling call to Qwen3.8 Flash on Lehmus through ADK + LiteLLM. Verify on VPN that both return valid output. If tool calls fail, try the fallbacks in design decision 1 and record which one works in design.md. Also check that, given a tool whose schema requires a `rationale` string, Qwen fills it in with a sensible sentence in at least 9 of 10 calls, and record the result in design.md (decision 5).
+- [x] 1.3 Write `scripts/check_lehmus.py`, which makes one plain chat call and one tool-calling call to Qwen3.8 Flash on Lehmus through ADK + LiteLLM. Verify on VPN that both return valid output. If tool calls fail, try the fallbacks in design decision 1 and record which one works in design.md. Also check that, given a tool whose schema requires a `rationale` string, Qwen fills it in with a sensible sentence in at least 9 of 10 calls, and record the result in design.md (decision 5).
 - [ ] 1.4 Install Bun 1.4+, clone mine-ai-mcp at the pinned commit into `server/mine-ai-mcp/`, run `bun install --frozen-lockfile`, and start one host from the clone with `--listen-port` against a local 1.21.4 server. Verify that `GET /health` returns OK, and record whether the host needs Node as well as Bun.
 - [ ] 1.5 Extend `check_lehmus.py` so that one ADK agent with an `McpToolset` calls `view_status` on that host. Verify that the bot's position appears in the agent's answer, and record how `McpToolset` passes on `structuredContent` for a JSON-mode call.
 

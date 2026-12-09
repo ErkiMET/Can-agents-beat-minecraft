@@ -45,6 +45,7 @@ Each agent uses `LiteLlm(model="openai/<model id>", api_base=<Lehmus /v1>, api_k
   - A custom ADK `BaseLlm` wrapping the OpenAI SDK directly: the last resort, roughly 100 lines.
 - **First task:** a connection test with one agent, one Lehmus call and one MCP tool call. It decides this before anything is built on top. The test also confirms that Qwen fills in the required `rationale` argument reliably, at least 9 of 10 calls (decision 5).
 - **Sampling settings:** temperature and other sampling parameters are set explicitly in configuration and recorded in `run_start`.
+- **Result (task 1.3, 2026-12-09):** plain chat and tool calling both work through chat completions, with `api_base` ending in `/v1`. No fallback was needed.
 
 ### 2. One process, one ADK `Runner` per agent, concurrent with asyncio
 An orchestrator process creates the 7 agents. During a run, the 4 player loops and the admin loop run as concurrent asyncio tasks, each with its own ADK session. Each loop drives its agent turn by turn: observe → intent → tool call → result. A run ends on time-box, dragon kill, interrupt or LLM unavailable (decision 15). After the run, the orchestrator calls the Proposer and then the Selector (when SIM is enabled).
@@ -130,6 +131,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 - **Alternatives:**
   - The model's response text as the intent, captured with an `after_model_callback`. Rejected, because OpenAI-compatible servers often return tool calls with empty content, which would refuse every action.
   - An extra `intent` argument added to every tool and stripped before forwarding. Rejected, because it duplicates `rationale`.
+- **Result (task 1.3, 2026-12-09):** Qwen filled a required `rationale` with a sensible sentence in 10 of 10 calls (threshold 9).
 
 ### 6. Shared team notes are our own function tool
 `team_note_save(text)` and `team_note_read(n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
@@ -422,7 +424,6 @@ To roll back a bad harness evolution, restore `memory/harness.json` and `memory/
 - **Number of players:** 4, or 3 if the smoke run shows the shared LLM limit is the bottleneck.
 - **Whisper path:** RCON or the fallback bot, decided by task 4.1.
 - **Still to verify:**
-  - whether Qwen fills in `rationale` reliably (task 1.3)
   - how ADK's `McpToolset` passes on `structuredContent` (task 1.5)
   - read-only access under WAL (task 8.1)
   - Lehmus rate limits (smoke run)
