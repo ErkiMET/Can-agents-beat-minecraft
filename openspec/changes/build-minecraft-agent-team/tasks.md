@@ -189,7 +189,7 @@
 
 ## 9. Context, resilience and offline check
 
-- [ ] 9.1 Implement the bounded player prompt. A `before_model_callback` rebuilds the request from:
+- [x] 9.1 Implement the bounded player prompt. A `before_model_callback` rebuilds the request from:
   - instructions and the team list
   - the status line
   - team notes
@@ -197,8 +197,8 @@
   - the last K turns, with old tool results shortened
 
   Also add the per-turn `max_llm_calls` cap. Verify with a test that a 300-turn fake session stays within the budget and keeps the role instructions and latest status.
-- [ ] 9.2 Add death notices, from the bot's event feed or the log watcher, to the dying player's next status line. Verify with a test that the next turn after a sample death mentions the death and cause.
-- [ ] 9.3 Implement the shared LLM concurrency semaphore and retry with exponential backoff for timeouts, 429 and 5xx, and the `llm_unavailable` end condition, and verify with a fake model that fails N times then succeeds, and with one that never succeeds
+- [x] 9.2 Add death notices, from the bot's event feed or the log watcher, to the dying player's next status line. Verify with a test that the next turn after a sample death mentions the death and cause.
+- [x] 9.3 Implement the shared LLM concurrency semaphore and retry with exponential backoff for timeouts, 429 and 5xx, and the `llm_unavailable` end condition, and verify with a fake model that fails N times then succeeds, and with one that never succeeds
 - [x] 9.4 Turn malformed tool-call arguments and unknown tool names into error results instead of exceptions, and verify with unit tests using `FakeLlm`
 - [ ] 9.5 Implement the host and bot supervisor:
   - polls `/health` and detects kicks and leaves
