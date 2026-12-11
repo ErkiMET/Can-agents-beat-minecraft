@@ -135,3 +135,22 @@ def test_chat_claim_without_evidence_does_not_mark_step() -> None:
     assert len(tracker.unverified_claims) == 1
     assert tracker.unverified_claims[0]["player"] == "Vihreakuula"
     assert tracker.unverified_claims[0]["step"] == 9
+
+
+def test_poll_crystals_runs_rcon_command_and_updates_step_12() -> None:
+    from mcteam.ladder import CRYSTAL_RCON_COMMAND
+
+    tracker = LadderTracker()
+    tracker.process_position("Gunther", "the_end", x=0.0, z=0.0, elapsed_s=700.0)
+    commands: list[str] = []
+    responses = iter(["Test passed, count: 4", "Test failed"])
+
+    def fake_rcon(cmd: str) -> str:
+        commands.append(cmd)
+        return next(responses)
+
+    assert tracker.poll_crystals(fake_rcon, elapsed_s=710.0) == 4
+    assert 12 not in tracker.reached
+    assert tracker.poll_crystals(fake_rcon, elapsed_s=720.0) == 0
+    assert 12 in tracker.reached
+    assert commands == [CRYSTAL_RCON_COMMAND, CRYSTAL_RCON_COMMAND]

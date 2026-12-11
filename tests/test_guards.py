@@ -186,3 +186,31 @@ def test_malformed_json_and_unknown_tool_return_error_dicts_not_exceptions(tmp_p
     recs = _records(tmp_path / "run.jsonl")
     assert all(r["type"] == "refusal" for r in recs)
     assert len(recs) == 3
+
+
+def test_intent_is_logged_and_never_sent_to_chat(tmp_path: Path):
+    from mcteam.fakes import make_fake_toolset
+
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    state: dict = {}
+    tools = {fn.__name__: fn for fn in make_fake_toolset(role, state=state)}
+
+    args = {"message": "logs ready at spawn", "rationale": "SECRET_INTENT_NEVER_CHAT"}
+    assert guards.before_tool_callback(_tool("send_message"), args, _ctx("call-chat")) is None
+    tools["send_message"](**args)
+
+    # Non-chat tool calls also never emit chat messages.
+    guards.reset_response()
+    collect_args = {"block": "oak_log", "rationale": "Gather wood for crafting"}
+    assert guards.before_tool_callback(_tool("collect_block"), collect_args, _ctx("call-collect")) is None
+    tools["collect_block"](**collect_args)
+    logger.close()
+
+    assert len(state["chat"]) == 1
+    assert state["chat"][0]["text"] == "logs ready at spawn"
+    assert "SECRET_INTENT_NEVER_CHAT" not in state["chat"][0]["text"]
+
+    intents = [r for r in _records(tmp_path / "run.jsonl") if r["type"] == "intent"]
+    assert [i["rationale"] for i in intents] == ["SECRET_INTENT_NEVER_CHAT", "Gather wood for crafting"]

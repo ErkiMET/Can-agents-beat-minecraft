@@ -253,6 +253,13 @@ class LadderTracker:
                     self._mark(12, bot, "rcon:end_crystals==0", elapsed_s)
                     return
 
+    def poll_crystals(self, rcon_fn: Callable[[str], str], elapsed_s: float | None = None) -> int | None:
+        """Query RCON for remaining End crystals and feed the parsed count to `process_crystal_count`."""
+        count = parse_crystal_count(rcon_fn(CRYSTAL_RCON_COMMAND))
+        if count is not None:
+            self.process_crystal_count(count, elapsed_s=elapsed_s)
+        return count
+
     def process_inventory(
         self,
         player: str,

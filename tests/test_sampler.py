@@ -67,7 +67,7 @@ def test_sampler_discovers_and_logs_position(tmp_path: Path):
     records = _read_jsonl(log_path)
     pos = [r for r in records if r["type"] == "position"]
     assert len(pos) == 1
-    assert pos[0]["bot"] == "Gunther"
+    assert pos[0]["player"] == "Gunther"
     assert pos[0]["dimension"] == "overworld"
     assert pos[0]["x"] == 12.5
     assert pos[0]["y"] == 64.0
@@ -100,7 +100,7 @@ def test_sampler_logs_only_new_frontier_chunks(tmp_path: Path):
 
     explored = [r for r in _read_jsonl(log_path) if r["type"] == "explored"]
     assert len(explored) == 3
-    assert explored[0]["bot"] == "WillSmith"
+    assert explored[0]["player"] == "WillSmith"
     assert explored[0]["dimension"] == "overworld"
     assert sorted(explored[0]["chunks"]) == [[0, 0], [1, -2]]
     assert explored[1]["dimension"] == "overworld"
@@ -162,7 +162,7 @@ def test_sampler_logs_skipped_sample_when_db_locked(tmp_path: Path):
         locker.close()
 
     pos = _read_jsonl(log_path)
-    by_bot = {r["bot"]: r for r in pos if r["type"] == "position"}
+    by_bot = {r["player"]: r for r in pos if r["type"] == "position"}
     assert by_bot["Gunther"]["skipped"] is True
     assert "reason" in by_bot["Gunther"]
     assert by_bot["WillSmith"].get("skipped") is not True
@@ -202,6 +202,21 @@ def test_check_no_map_leak_rejects_map_urls_and_data_in_instructions(bad_text: s
     agent = {"name": "Admin", "instructions": bad_text, "tools": []}
     with pytest.raises(ValueError, match="Admin"):
         check_no_map_leak([agent])
+
+
+def test_sampler_discovers_late_databases_and_maps_bot_names(tmp_path: Path):
+    data_root = tmp_path / "data"
+    _make_bot_db(data_root / "world-1" / "bots" / "bot-1" / "bot-data.sqlite")
+    log_path = tmp_path / "run.jsonl"
+
+    with RunLogger(log_path) as logger:
+        sampler = PositionSampler(data_root, logger, bot_names={"bot-1": "Gunther", "bot-2": "Fireboy"})
+        sampler.sample_once()
+        _make_bot_db(data_root / "world-1" / "bots" / "bot-2" / "bot-data.sqlite")
+        sampler.sample_once()
+
+    pos = [r for r in _read_jsonl(log_path) if r["type"] == "position"]
+    assert [r["player"] for r in pos] == ["Gunther", "Gunther", "Fireboy"]
 
 
 def test_check_no_map_leak_passes_for_harness_json():

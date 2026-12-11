@@ -127,3 +127,18 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[C
         return _fn
 
     return [_make_tool(name) for name in sorted(role.tools)]
+
+
+def make_fake_read_recent_events(state: dict[str, Any]) -> Callable[..., dict[str, Any]]:
+    """Return a fake orchestrator-only `read_recent_events` callable with an advancing cursor."""
+    state.setdefault("events", [])
+    state.setdefault("events_cursor", 0)
+
+    def read_recent_events(*, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
+        events = state["events"]
+        cursor = int(state["events_cursor"])
+        unread = list(events[cursor:])
+        state["events_cursor"] = len(events)
+        return {"ok": True, "events": unread}
+
+    return read_recent_events

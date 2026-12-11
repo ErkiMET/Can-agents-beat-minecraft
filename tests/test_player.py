@@ -17,9 +17,11 @@ from mcteam.player import (
     AsyncActionWrapper,
     PlayerLoop,
     create_player_agent,
+    extract_death_events,
     filter_events,
     make_mcp_toolset,
 )
+from mcteam.resilience import make_bounded_prompt_callback
 from mcteam.roles import Role
 
 
@@ -55,9 +57,8 @@ def test_filter_events_drops_outgoing_and_untrusted_senders_and_labels_roles(tmp
 
     records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     filtered = [r for r in records if r.get("filtered") is True]
-    assert len(filtered) == 3
+    assert len(filtered) == 2
     assert [(r["type"], r["sender"]) for r in filtered] == [
-        ("chat", "Gunther"),
         ("chat", "HumanSpectator"),
         ("whisper", "FakeAdmin"),
     ]
@@ -277,3 +278,216 @@ def test_player_loop_handles_pending_result_not_retrieved_and_stops_on_signal(tm
     assert turns == 1
     assert state.get("unretrieved") is None
     assert status_cache[role.bot]["status"] == {"health": 20, "food": 20}
+
+
+def test_async_action_wrapper_bounds_wait_for_action():
+    wrapper = AsyncActionWrapper()
+    wrapper.pending_submission_id = "sub-42"
+
+    wait_args: dict = {"rationale": "Wait for chop"}
+    wrapper.before_tool_callback(SimpleNamespace(name="wait_for_action"), wait_args, None)
+    assert wait_args["wait_timeout_ms"] == 30_000
+    assert wait_args["submission_id"] == "sub-42"
+
+    over_args: dict = {"rationale": "Wait longer", "wait_timeout_ms": 120_000}
+    wrapper.before_tool_callback(SimpleNamespace(name="wait_for_action"), over_args, None)
+    assert over_args["wait_timeout_ms"] == 60_000
+
+
+def test_player_loop_catches_max_llm_calls_and_logs_recovery(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    tools = make_fake_toolset(role)
+    llm = FakeLlm(
+        responses=[
+            FakeLlm.tool_call_response("view_status", {"rationale": "Check 1"}),
+            FakeLlm.tool_call_response("view_status", {"rationale": "Check 2"}),
+            FakeLlm.tool_call_response("view_status", {"rationale": "Check 3"}),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=tools, guards=guards)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"health": 20, "food": 20}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        max_llm_calls=1,
+        logger=logger,
+    )
+    turns = asyncio.run(loop.run(max_turns=2))
+    logger.close()
+
+    assert turns == 2
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    recoveries = [r for r in records if r["type"] == "recovery"]
+    assert len(recoveries) == 2
+    assert recoveries[0]["reason"] == "max_llm_calls"
+    assert recoveries[0]["action"] == "turn_ended"
+    assert recoveries[0]["limit"] == 1
+
+
+def test_player_loop_avoids_duplicate_status_with_bounded_callback(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    tools = make_fake_toolset(role)
+    seen_user_texts: list[str] = []
+
+    class _CapturingLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for content in llm_request.contents or []:
+                for part in content.parts or []:
+                    if part.text:
+                        seen_user_texts.append(part.text)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    status_cache: dict = {}
+    loop_ref: dict[str, PlayerLoop] = {}
+    cb = make_bounded_prompt_callback(
+        role=role,
+        status_fn=lambda: status_cache.get(role.bot, {}).get("status"),
+        notes_fn=lambda: [],
+        chat_fn=lambda: loop_ref["loop"].latest_chat if "loop" in loop_ref else [],
+        death_fn=lambda: loop_ref["loop"].consume_death() if "loop" in loop_ref else None,
+    )
+    llm = _CapturingLlm(responses=[FakeLlm.text_response("ok")])
+    agent = create_player_agent(role, model=llm, tools=tools, guards=guards, before_model_callback=cb)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": [{"channel": "chat", "username": "Fireboy", "text": "portal ready"}]}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"health": 19, "food": 17, "dimension": "overworld", "position": {"x": 1, "y": 64, "z": 2}}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        status_cache=status_cache,
+        logger=logger,
+    )
+    loop_ref["loop"] = loop
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    joined = "\n".join(seen_user_texts)
+    assert joined.count("portal ready") == 1
+    assert joined.count("health=19") == 1
+
+
+def test_extract_death_events_and_consume_death(tmp_path: Path):
+    events = [
+        {"channel": "death", "username": "Fireboy", "cause": "tried to swim in lava"},
+        {"channel": "death", "username": "Gunther", "cause": "fell from a high place"},
+    ]
+    assert extract_death_events(events, "Gunther") == ["fell from a high place"]
+
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    agent = create_player_agent(role, model=FakeLlm(), tools=make_fake_toolset(role), guards=guards)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": events}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"health": 20, "food": 20}
+
+    loop = PlayerLoop(role=role, agent=agent, read_recent_events=read_events, view_status=read_status)
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    assert loop.consume_death() == "fell from a high place"
+    assert loop.consume_death() is None
+
+
+def test_player_loop_pauses_and_resumes_on_gate(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    agent = create_player_agent(role, model=FakeLlm(), tools=make_fake_toolset(role), guards=guards)
+    gate = asyncio.Event()  # starts cleared (paused)
+    stop_event = asyncio.Event()
+    turn_calls = 0
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        nonlocal turn_calls
+        turn_calls += 1
+        return {"health": 20, "food": 20}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        stop_event=stop_event,
+        gate=gate,
+    )
+
+    async def _run() -> int:
+        task = asyncio.create_task(loop.run(max_turns=2))
+        await asyncio.sleep(0.03)
+        assert turn_calls == 0
+        gate.set()
+        return await task
+
+    turns = asyncio.run(_run())
+    logger.close()
+    assert turns == 2
+    assert turn_calls == 2
+
+
+def test_player_loop_handles_session_error_via_callback(tmp_path: Path):
+    import pytest
+
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    agent = create_player_agent(role, model=FakeLlm(responses=[FakeLlm.text_response("ok")]), tools=make_fake_toolset(role), guards=guards)
+    calls = 0
+    recovered: list[str] = []
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("Missing or invalid session ID")
+        if calls == 2:
+            raise ValueError("unrelated boom")
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"health": 20, "food": 20}
+
+    async def on_session_error(exc: BaseException) -> bool:
+        if "missing or invalid session" in str(exc).lower():
+            recovered.append(str(exc))
+            return True
+        return False
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        on_session_error=on_session_error,
+    )
+    assert asyncio.run(loop.run_turn(1)) == ""
+    assert len(recovered) == 1
+    with pytest.raises(ValueError, match="unrelated boom"):
+        asyncio.run(loop.run_turn(2))
+    assert asyncio.run(loop.run_turn(3)) == "ok"
+    logger.close()

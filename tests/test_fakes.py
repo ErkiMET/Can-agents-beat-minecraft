@@ -8,7 +8,7 @@ from google.adk.agents import Agent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 
-from mcteam.fakes import FakeLlm, make_fake_toolset, make_scripted_responses
+from mcteam.fakes import FakeLlm, make_fake_read_recent_events, make_fake_toolset, make_scripted_responses
 from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
 from mcteam.roles import Role
@@ -135,3 +135,73 @@ def test_scripted_responses_include_malformed_json_and_unknown_tool_handled_safe
             if isinstance(fc.args, dict) and "_parse_error" in fc.args:
                 assert err is not None and "error" in err
     logger.close()
+
+
+def test_fake_read_recent_events_advances_cursor_and_is_not_in_toolset():
+    role = _gatherer()
+    state = {
+        "events": [
+            {"channel": "chat", "username": "WillSmith", "text": "iron ready", "direction": "incoming"},
+            {"channel": "whisper", "username": "Server", "text": "stay on gathering", "direction": "incoming"},
+            {"channel": "chat", "username": "Gunther", "text": "omw", "direction": "outgoing"},
+        ]
+    }
+    tool_names = {t.__name__ for t in make_fake_toolset(role, state=state)}
+    assert "read_recent_events" not in tool_names
+
+    read_events = make_fake_read_recent_events(state)
+    first = read_events(response_format="json", rationale="orchestrator: per-turn observation")
+    assert len(first["events"]) == 3
+    assert read_events(response_format="json", rationale="orchestrator: per-turn observation")["events"] == []
+
+    state["events"].append({"channel": "chat", "username": "Fireboy", "text": "portal up", "direction": "incoming"})
+    second = read_events(response_format="json", rationale="orchestrator: per-turn observation")
+    assert [e["text"] for e in second["events"]] == ["portal up"]
+
+
+def test_in_memory_runner_routes_unknown_tool_to_error_and_recovers(tmp_path: Path):
+    import asyncio
+    from google.adk.agents import LlmAgent
+    from google.adk.runners import InMemoryRunner
+    from google.genai import types
+
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    llm = FakeLlm(
+        responses=[
+            FakeLlm.tool_call_response("unknown_tool", {"rationale": "Try nonexistent tool"}),
+            FakeLlm.text_response("recovered"),
+        ]
+    )
+    agent = LlmAgent(
+        name=role.bot,
+        model=llm,
+        instruction=role.instructions,
+        tools=make_fake_toolset(role),
+        before_tool_callback=guards.before_tool_callback,
+        after_model_callback=guards.after_model_callback,
+        on_tool_error_callback=guards.on_tool_error_callback,
+    )
+
+    async def _run() -> str:
+        runner = InMemoryRunner(agent=agent, app_name="test")
+        sess = await runner.session_service.create_session(app_name="test", user_id=role.bot)
+        parts: list[str] = []
+        async for ev in runner.run_async(
+            user_id=role.bot,
+            session_id=sess.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="go")]),
+        ):
+            if ev.is_final_response() and ev.content and ev.content.parts:
+                parts.extend(p.text or "" for p in ev.content.parts)
+        return "".join(parts)
+
+    reply = asyncio.run(_run())
+    logger.close()
+    assert reply == "recovered"
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    assert any(
+        r["type"] == "refusal" and r["tool"] == "unknown_tool" and r["reason"] in ("out_of_role", "tool_error")
+        for r in records
+    )

@@ -77,7 +77,7 @@ class BotSupervisor:
     def _poll_log(self) -> None:
         if self.log_watcher is None:
             return
-        for event in self.log_watcher.poll():
+        for event in self.log_watcher.poll_for("supervisor"):
             player = event.player
             if player not in self._bot_ports:
                 continue

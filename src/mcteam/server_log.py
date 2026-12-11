@@ -127,6 +127,9 @@ class ServerLogWatcher:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self._offset = 0
+        # shortcut: keeps all parsed run events in memory for per-consumer cursors; compact when min cursor advances if runs exceed ~100k events
+        self._events: list[ServerEvent] = []
+        self._cursors: dict[str, int] = {}
         self._pending_chat: deque[ServerEvent] = deque()
 
     def poll(self) -> list[ServerEvent]:
@@ -150,9 +153,18 @@ class ServerLogWatcher:
             event = parse_log_line(line)
             if event is not None:
                 events.append(event)
+                self._events.append(event)
                 if event.type == "chat":
                     self._pending_chat.append(event)
         return events
+
+    def poll_for(self, consumer: str) -> list[ServerEvent]:
+        """Poll for new lines and return only events unread by `consumer`."""
+        self.poll()
+        idx = self._cursors.get(consumer, 0)
+        unread = self._events[idx:]
+        self._cursors[consumer] = len(self._events)
+        return unread
 
     def drain_chat(self) -> list[ServerEvent]:
         """Return and clear unread chat events collected by poll()."""

@@ -30,11 +30,13 @@ class PositionSampler:
         logger: RunLogger,
         interval_s: float = 2.0,
         busy_timeout_ms: int = 200,
+        bot_names: Mapping[str, str] | None = None,
     ) -> None:
         self.data_root = Path(data_root)
         self.logger = logger
         self.interval_s = interval_s
         self.busy_timeout_ms = busy_timeout_ms
+        self.bot_names: dict[str, str] = dict(bot_names or {})
         self._db_paths: dict[str, Path] = {}
         self._checked_bots: set[str] = set()
         self._seen_chunks: dict[str, set[tuple[Any, ...]]] = defaultdict(set)
@@ -79,9 +81,9 @@ class PositionSampler:
 
     def sample_once(self) -> None:
         """Read each discovered bot database once and log position records."""
-        if not self._db_paths:
-            self.discover()
+        self.discover()
         for bot_id, db_path in self._db_paths.items():
+            player = self.bot_names.get(bot_id, bot_id)
             self.sample_count += 1
             conn: sqlite3.Connection | None = None
             try:
@@ -94,7 +96,7 @@ class PositionSampler:
                 if row is not None:
                     self.logger.log(
                         "position",
-                        bot=bot_id,
+                        player=player,
                         dimension=row["dimension"],
                         x=row["x"],
                         y=row["y"],
@@ -103,15 +105,15 @@ class PositionSampler:
                         health=row["health"],
                         food=row["food"],
                     )
-                self._sample_frontier_chunks(conn, bot_id)
+                self._sample_frontier_chunks(conn, bot_id, player)
             except sqlite3.OperationalError as exc:
                 self.skipped_count += 1
-                self.logger.log("position", bot=bot_id, skipped=True, reason=str(exc))
+                self.logger.log("position", player=player, skipped=True, reason=str(exc))
             finally:
                 if conn is not None:
                     conn.close()
 
-    def _sample_frontier_chunks(self, conn: sqlite3.Connection, bot_id: str) -> None:
+    def _sample_frontier_chunks(self, conn: sqlite3.Connection, bot_id: str, player: str) -> None:
         rows = conn.execute("SELECT * FROM frontier_chunks").fetchall()
         if not rows:
             return
@@ -127,7 +129,7 @@ class PositionSampler:
             val = row[chunk_cols[0]] if len(chunk_cols) == 1 else [row[c] for c in chunk_cols]
             new_by_dim[dim].append(val)
         for dim, chunks in new_by_dim.items():
-            self.logger.log("explored", bot=bot_id, dimension=dim, chunks=chunks)
+            self.logger.log("explored", player=player, dimension=dim, chunks=chunks)
 
     def start(self) -> None:
         """Start background sampling every `interval_s` seconds."""
@@ -184,21 +186,3 @@ def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any], *, map_urls
 
     if violations:
         raise ValueError("map leak detected:\n- " + "\n- ".join(violations))
-
-    def _sample_frontier_chunks(self, conn: sqlite3.Connection, bot_id: str) -> None:
-        rows = conn.execute("SELECT * FROM frontier_chunks").fetchall()
-        if not rows:
-            return
-        chunk_cols = [c for c in rows[0].keys() if c != "dimension"]
-        seen = self._seen_chunks[bot_id]
-        new_by_dim: dict[str, list[Any]] = defaultdict(list)
-        for row in rows:
-            dim = row["dimension"]
-            key = (dim, *(row[c] for c in chunk_cols))
-            if key in seen:
-                continue
-            seen.add(key)
-            val = row[chunk_cols[0]] if len(chunk_cols) == 1 else [row[c] for c in chunk_cols]
-            new_by_dim[dim].append(val)
-        for dim, chunks in new_by_dim.items():
-            self.logger.log("explored", bot=bot_id, dimension=dim, chunks=chunks)

@@ -3,6 +3,7 @@
 import socket
 import struct
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -119,6 +120,14 @@ def _parse_properties(path: Path) -> dict[str, str]:
     return props
 
 
+def _drain_stream(stream: Any) -> None:
+    try:
+        for _ in stream:
+            pass
+    except (OSError, ValueError):
+        pass
+
+
 class ServerManager:
     """Manages the vanilla Minecraft Java server process and RCON access."""
 
@@ -156,6 +165,7 @@ class ServerManager:
         assert proc.stdout is not None
         for line in proc.stdout:
             if "Done" in line:
+                threading.Thread(target=_drain_stream, args=(proc.stdout,), daemon=True).start()
                 return
         self.stop()
         raise RuntimeError("Minecraft server exited before reporting Done")

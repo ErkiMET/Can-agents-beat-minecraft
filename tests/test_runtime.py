@@ -172,6 +172,29 @@ def test_server_manager_raises_if_server_exits_before_done(tmp_path):
         mgr.start()
 
 
+def test_server_manager_drains_stdout_after_done(tmp_path):
+    (tmp_path / "server.properties").write_text("difficulty=easy\n")
+    remaining = ["[Server thread/INFO]: Done (1.0s)!\n", "line-1\n", "line-2\n"]
+    drained: list[str] = []
+
+    def _gen():
+        for line in remaining:
+            if line != remaining[0]:
+                drained.append(line)
+            yield line
+
+    proc = _FakeProc(lines=[])
+    proc.stdout = _gen()
+    mgr = ServerManager(tmp_path, popen=lambda *a, **kw: proc)
+    mgr.start()
+    import time
+    for _ in range(20):
+        if len(drained) == 2:
+            break
+        time.sleep(0.01)
+    assert drained == ["line-1\n", "line-2\n"]
+
+
 def test_host_manager_refuses_wrong_commit(tmp_path):
     mcp_dir = tmp_path / "mine-ai-mcp"
     mcp_dir.mkdir()

@@ -173,6 +173,28 @@ def make_bounded_prompt_callback(
     return _before_model
 
 
+def _extract_token_counts(result: Any) -> dict[str, int]:
+    """Sum usage_metadata token counts from an LlmResponse or sequence of responses."""
+    items = result if isinstance(result, (list, tuple)) else (result,)
+    in_tok = out_tok = tot_tok = 0
+    found = False
+    for item in items:
+        usage = getattr(item, "usage_metadata", None)
+        if usage is None:
+            continue
+        found = True
+        in_tok += getattr(usage, "prompt_token_count", 0) or 0
+        out_tok += getattr(usage, "candidates_token_count", 0) or 0
+        tot_tok += getattr(usage, "total_token_count", 0) or 0
+    if not found:
+        return {}
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": tot_tok or (in_tok + out_tok),
+    }
+
+
 def _is_retryable_error(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return True
@@ -210,15 +232,26 @@ class LlmLimiter:
         self.unavailable_event = asyncio.Event()
         self._first_failure_at: float | None = None
 
-    def _log_call(self, agent: str, attempt: int, ok: bool, duration_ms: float, error: str | None = None) -> None:
+    def _log_call(
+        self,
+        agent: str,
+        attempt: int,
+        ok: bool,
+        duration_ms: float,
+        error: str | None = None,
+        tokens: dict[str, int] | None = None,
+    ) -> None:
         if self.logger is None:
             return
         fields: dict[str, Any] = {
             "agent": agent,
             "attempt": attempt,
+            "retries": attempt - 1,
             "ok": ok,
             "duration_ms": round(duration_ms, 2),
         }
+        if tokens:
+            fields.update(tokens)
         if error is not None:
             fields["error"] = error
         self.logger.log("llm_call", **fields)
@@ -231,7 +264,13 @@ class LlmLimiter:
                 async with self.semaphore:
                     result = await fn()
                 self._first_failure_at = None
-                self._log_call(agent, attempt, True, (self.clock_fn() - start) * 1000.0)
+                self._log_call(
+                    agent,
+                    attempt,
+                    True,
+                    (self.clock_fn() - start) * 1000.0,
+                    tokens=_extract_token_counts(result),
+                )
                 return result
             except Exception as exc:
                 self._log_call(agent, attempt, False, (self.clock_fn() - start) * 1000.0, error=str(exc))

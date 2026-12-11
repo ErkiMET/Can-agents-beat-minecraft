@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from google.adk.agents import Agent, RunConfig
@@ -307,6 +308,7 @@ def test_llm_limiter_triggers_llm_unavailable_when_all_attempts_fail(tmp_path: P
     llm_calls = [r for r in records if r["type"] == "llm_call"]
     assert len(llm_calls) == 5
     assert all(not r["ok"] for r in llm_calls)
+    assert [r["retries"] for r in llm_calls] == [0, 1, 2, 3, 4]
 
 
 def test_llm_limiter_wrap_llm_retries_and_returns_response():
@@ -337,3 +339,29 @@ def test_llm_limiter_wrap_llm_retries_and_returns_response():
 
     assert asyncio.run(_invoke()) == "ok"
     assert len(sleeps) == 2
+
+
+def test_llm_limiter_logs_token_counts_from_usage_metadata(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    limiter = LlmLimiter(logger=logger)
+    resp = FakeLlm.text_response("ok")
+    resp.usage_metadata = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=120,
+        candidates_token_count=35,
+        total_token_count=155,
+    )
+    wrapped = limiter.wrap_llm(FakeLlm(responses=[resp]), agent="Gunther")
+
+    async def _invoke() -> None:
+        async for _ in wrapped.generate_content_async(LlmRequest(contents=[])):
+            pass
+
+    asyncio.run(_invoke())
+    logger.close()
+
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    llm_calls = [r for r in records if r["type"] == "llm_call"]
+    assert len(llm_calls) == 1
+    assert llm_calls[0]["input_tokens"] == 120
+    assert llm_calls[0]["output_tokens"] == 35
+    assert llm_calls[0]["total_tokens"] == 155

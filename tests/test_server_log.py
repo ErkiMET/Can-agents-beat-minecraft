@@ -148,3 +148,24 @@ def test_poll_resets_offset_on_log_truncation(tmp_path: Path) -> None:
     log_path.write_text("[12:01:00] [Server thread/INFO]: Fireboy joined the game\n", encoding="utf-8")
     events = watcher.poll()
     assert [(e.type, e.player) for e in events] == [("join", "Fireboy")]
+
+
+def test_poll_for_gives_each_consumer_independent_cursors(tmp_path: Path) -> None:
+    log_path = tmp_path / "latest.log"
+    log_path.write_text(
+        "[12:00:00] [Server thread/INFO]: <Gunther> wood ready\n"
+        "[12:00:01] [Server thread/INFO]: Gunther has made the advancement [Getting an Upgrade]\n"
+        "[12:00:02] [Server thread/INFO]: Fireboy lost connection: Timed out\n",
+        encoding="utf-8",
+    )
+    watcher = ServerLogWatcher(log_path)
+
+    chat_lines = read_team_chat(watcher)
+    sup_events = watcher.poll_for("supervisor")
+    ladder_events = watcher.poll_for("ladder")
+
+    assert chat_lines == ["<Gunther (Gatherer)> wood ready"]
+    assert [e.type for e in sup_events] == ["chat", "advancement", "kick"]
+    assert [e.type for e in ladder_events] == ["chat", "advancement", "kick"]
+    assert watcher.poll_for("supervisor") == []
+    assert watcher.poll_for("ladder") == []
