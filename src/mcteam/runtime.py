@@ -253,6 +253,32 @@ class HostManager:
             )
         return actual
 
+    def _start_one(self, bot: str, port: int) -> Any:
+        host_entry = str(self.mine_ai_mcp_dir / "src" / "server" / "host.ts")
+        cmd = [
+            "bun",
+            host_entry,
+            "--listen-port",
+            str(port),
+            "--data-root",
+            str(self.data_root),
+            "--username",
+            bot,
+        ]
+        proc = self._popen(cmd)
+        self.procs.append((bot, proc))
+        return proc
+
+    @staticmethod
+    def _stop_proc(proc: Any) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
     def start(self, bots: Sequence[tuple[str, int]] | None = None) -> None:
         """Verify commit, start all host processes, and wait for `/health` on each."""
         self.verify_commit()
@@ -260,24 +286,29 @@ class HostManager:
             (bot, FIRST_PORT + i) for i, bot in enumerate(BOTS.values())
         ]
         self.data_root.mkdir(parents=True, exist_ok=True)
-        host_entry = str(self.mine_ai_mcp_dir / "src" / "server" / "host.ts")
 
         for bot, port in targets:
-            cmd = [
-                "bun",
-                host_entry,
-                "--listen-port",
-                str(port),
-                "--data-root",
-                str(self.data_root),
-                "--username",
-                bot,
-            ]
-            proc = self._popen(cmd)
-            self.procs.append((bot, proc))
+            proc = self._start_one(bot, port)
             if not self._wait_healthy(proc, port):
                 self.stop()
                 raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
+
+    def restart_host(self, bot: str, port: int) -> None:
+        """Stop any existing host process for `bot` and start a new one with the same `--data-root`."""
+        remaining: list[tuple[str, Any]] = []
+        for name, proc in self.procs:
+            if name == bot:
+                self._stop_proc(proc)
+            else:
+                remaining.append((name, proc))
+        self.procs = remaining
+
+        self.data_root.mkdir(parents=True, exist_ok=True)
+        proc = self._start_one(bot, port)
+        if not self._wait_healthy(proc, port):
+            self._stop_proc(proc)
+            self.procs = [(n, p) for n, p in self.procs if p is not proc]
+            raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
 
     def _wait_healthy(self, proc: Any, port: int) -> bool:
         url = f"http://127.0.0.1:{port}/health"
@@ -293,13 +324,7 @@ class HostManager:
     def stop(self) -> None:
         """Stop all started host processes cleanly."""
         for _, proc in reversed(self.procs):
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+            self._stop_proc(proc)
         self.procs.clear()
 
     def __enter__(self) -> "HostManager":
