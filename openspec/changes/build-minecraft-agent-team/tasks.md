@@ -209,7 +209,7 @@
   - writes `recovery` records
 
   Verify in-game that kicking one bot over RCON pauses only that player and that it resumes after reconnecting, and with a test that a session error triggers a toolset reconnect.
-- [ ] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
+- [ ] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` (plus `uv run ruff check` and `uv run ty check`) passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
 - [ ] 9.7 Put the offline test and dry-run commands at the top of README.md, and verify by following them on a clean checkout
 
 ## Workflow follow-up
