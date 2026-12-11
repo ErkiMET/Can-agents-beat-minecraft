@@ -130,7 +130,6 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
   - Intents go to the run log and live view, never to `send_message`.
   - The host also stores rationales in its own database, which gives an independent record to check the log against.
 - **Calls the loop makes itself,** such as the per-turn `read_recent_events` and `view_status`, send a fixed rationale (`"orchestrator: per-turn observation"`). They are logged as observations, not intents.
-- **Local team-note tools** (`team_note_save`, `team_note_read`; decision 6) are our own run-scoped function tools without a `rationale` parameter and are exempt from the rationale check and `intent` logging.
 - **Why:** it reuses a field the host already enforces. Whether the model returns text next to its tool calls doesn't matter, so the empty-text deadlock can't happen. It needs no change to the tool schemas, and each intent is tied to exactly one tool call.
 - **Alternatives:**
   - The model's response text as the intent, captured with an `after_model_callback`. Rejected, because OpenAI-compatible servers often return tool calls with empty content, which would refuse every action.
@@ -138,7 +137,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 - **Result (task 1.3, 2026-12-09):** Qwen filled a required `rationale` with a sensible sentence in 10 of 10 calls (threshold 9).
 
 ### 6. Shared team notes are our own function tool
-`team_note_save(text)` and `team_note_read(n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
+`team_note_save(text, rationale)` and `team_note_read(rationale, n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
 - **Why:** mine-ai-mcp notes are private to each bot and persistent, which matches neither "shared" nor "reset per run".
 
 ### 7. Admin: an in-process agent that whispers over RCON

@@ -32,14 +32,15 @@ def make_note_tools(
     notes: TeamNotes,
     player: str,
     logger: RunLogger | None = None,
-) -> tuple[Callable[[str], dict], Callable[[int], dict]]:
+) -> tuple[Callable[[str, str], dict], Callable[..., dict]]:
     """Return ADK-compatible (team_note_save, team_note_read) bound to a run's TeamNotes."""
 
-    def team_note_save(text: str) -> dict:
+    def team_note_save(text: str, rationale: str) -> dict:
         """Save a short shared note for teammates during this run.
 
         Args:
             text: Note content (e.g. chest coordinates, hazards, crafting plans).
+            rationale: One-line intent (1-200 chars) explaining why this note helps the goal.
         """
         cleaned = text.strip() if isinstance(text, str) else ""
         if not cleaned:
@@ -49,10 +50,11 @@ def make_note_tools(
             logger.log("tool_result", player=player, tool="team_note_save", text=entry["text"])
         return {"ok": True, "note": entry}
 
-    def team_note_read(n: int = 20) -> dict:
+    def team_note_read(rationale: str, n: int = 20) -> dict:
         """Read the most recent shared team notes from this run.
 
         Args:
+            rationale: One-line intent (1-200 chars) explaining why reading notes helps the goal.
             n: Maximum number of recent notes to return.
         """
         return {"notes": notes.read(n)}
