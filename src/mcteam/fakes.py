@@ -90,6 +90,8 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[C
             y: int | None = None,
             z: int | None = None,
             wait_timeout_ms: int = 5000,
+            submission_id: str = "",
+            response_format: str = "json",
         ) -> dict[str, Any]:
             if tool_name == "view_status":
                 return {
