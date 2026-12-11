@@ -43,7 +43,7 @@
   - clones mine-ai-mcp at the pinned commit into `server/mine-ai-mcp/` and runs `bun install --frozen-lockfile`
 
   Verify that the archive exists, that the server log shows the seed, and that the clone's `HEAD` matches the pin.
-- [ ] 2.2 Implement world reset (restore the pristine archive into the server directory), and verify with a test that a modified world directory is replaced by the archive contents
+- [x] 2.2 Implement world reset (restore the pristine archive into the server directory), and verify with a test that a modified world directory is replaced by the archive contents
 - [ ] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
 - [ ] 2.4 Implement the mine-ai-mcp host manager:
   - checks that the clone is at the pinned commit, and refuses otherwise
