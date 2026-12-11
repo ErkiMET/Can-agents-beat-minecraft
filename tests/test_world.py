@@ -1,8 +1,11 @@
 import hashlib
+import io
 import json
+import subprocess
 import tarfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +16,7 @@ from mcteam.world import (
     MOJANG_MANIFEST_URL,
     PINNED_COMMIT,
     SEED,
+    _default_generate_world,
     clone_mine_ai_mcp,
     download_server_jar,
     offline_uuid,
@@ -22,6 +26,20 @@ from mcteam.world import (
     write_server_properties,
     write_whitelist,
 )
+
+
+def _make_fake_runner(head: str = PINNED_COMMIT):
+    commands = []
+
+    def fake_runner(cmd, **kwargs):
+        commands.append((cmd, kwargs))
+        if cmd[:2] == ["git", "clone"]:
+            Path(cmd[3]).mkdir(parents=True, exist_ok=True)
+        if "rev-parse" in cmd:
+            return SimpleNamespace(stdout=f"{head}\n", returncode=0)
+        return SimpleNamespace(stdout="", returncode=0)
+
+    return commands, fake_runner
 
 
 def test_offline_uuid_matches_minecraft_v3():
@@ -64,7 +82,7 @@ def test_write_server_properties_refuses_empty_rcon_password(tmp_path):
 
 
 def test_write_whitelist_includes_bots_and_operators_with_offline_uuids(tmp_path):
-    path = write_whitelist(tmp_path, bots=["Gunther", "WillSmith"], operators=["Alice", "Gunther"])
+    path = write_whitelist(tmp_path, bots=["Gunther", "WillSmith"], operators=["Alice", "gunther"])
     assert path == tmp_path / "whitelist.json"
     entries = json.loads(path.read_text())
     assert entries == [
@@ -105,15 +123,7 @@ def test_download_server_jar_fetches_version_and_writes_jar(tmp_path):
 
 def test_clone_mine_ai_mcp_checks_out_pinned_commit_and_installs(tmp_path):
     dest = tmp_path / "mine-ai-mcp"
-    commands = []
-
-    def fake_runner(cmd, **kwargs):
-        commands.append((cmd, kwargs))
-        if cmd[:3] == ["git", "clone",]:
-            dest.mkdir(parents=True, exist_ok=True)
-        if "rev-parse" in cmd:
-            return type("Res", (), {"stdout": f"{PINNED_COMMIT}\n", "returncode": 0})()
-        return type("Res", (), {"stdout": "", "returncode": 0})()
+    commands, fake_runner = _make_fake_runner()
 
     result = clone_mine_ai_mcp(dest, runner=fake_runner)
     assert result == dest
@@ -126,11 +136,7 @@ def test_clone_mine_ai_mcp_checks_out_pinned_commit_and_installs(tmp_path):
 def test_clone_mine_ai_mcp_refuses_commit_mismatch(tmp_path):
     dest = tmp_path / "mine-ai-mcp"
     dest.mkdir()
-
-    def fake_runner(cmd, **kwargs):
-        if "rev-parse" in cmd:
-            return type("Res", (), {"stdout": "deadbeef\n", "returncode": 0})()
-        return type("Res", (), {"stdout": "", "returncode": 0})()
+    _, fake_runner = _make_fake_runner(head="deadbeef")
 
     with pytest.raises(RuntimeError, match=PINNED_COMMIT):
         clone_mine_ai_mcp(dest, runner=fake_runner)
@@ -172,15 +178,7 @@ def test_prepare_world_orchestrates_setup_and_archive(tmp_path):
         ).encode(),
         "https://example.test/server.jar": b"jar-bytes",
     }
-    commands = []
-
-    def fake_runner(cmd, **kwargs):
-        commands.append(cmd)
-        if cmd[:2] == ["git", "clone"]:
-            Path(cmd[3]).mkdir(parents=True, exist_ok=True)
-        if "rev-parse" in cmd:
-            return type("Res", (), {"stdout": f"{PINNED_COMMIT}\n", "returncode": 0})()
-        return type("Res", (), {"stdout": "", "returncode": 0})()
+    commands, fake_runner = _make_fake_runner()
 
     def fake_generator(server_dir: Path):
         (server_dir / "world").mkdir(exist_ok=True)
@@ -207,7 +205,49 @@ def test_prepare_world_orchestrates_setup_and_archive(tmp_path):
     assert (tmp_path / "server" / "server.jar").read_bytes() == b"jar-bytes"
     whitelist_names = [e["name"] for e in json.loads((tmp_path / "server" / "whitelist.json").read_text())]
     assert whitelist_names == [*BOTS.values(), "Kalle", "Matti"]
-    assert ["bun", "install", "--frozen-lockfile"] in commands
+    assert ["bun", "install", "--frozen-lockfile"] in [c[0] for c in commands]
+
+
+def test_prepare_world_replaces_existing_dirty_world_before_archiving(tmp_path):
+    (tmp_path / "server" / "world").mkdir(parents=True)
+    (tmp_path / "server" / "world" / "dirty.txt").write_text("stale")
+    (tmp_path / "server" / "server.jar").write_bytes(b"jar-bytes")
+    _, fake_runner = _make_fake_runner()
+
+    def fake_generator(server_dir: Path):
+        (server_dir / "world").mkdir(exist_ok=True)
+        (server_dir / "world" / "level.dat").write_bytes(b"pristine")
+
+    archive = prepare_world(
+        root=tmp_path,
+        env={"ACCEPT_MINECRAFT_EULA": "true", "RCON_PASSWORD": "pw"},
+        runner=fake_runner,
+        world_generator=fake_generator,
+    )
+
+    with tarfile.open(archive, "r") as tar:
+        names = tar.getnames()
+    assert "world/level.dat" in names
+    assert "world/dirty.txt" not in names
+
+
+def test_default_generate_world_raises_if_server_exits_before_done(tmp_path, monkeypatch):
+    class FakeProc:
+        stdout = io.StringIO("Starting minecraft server\nStopping server\n")
+        stdin = io.StringIO()
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
+    with pytest.raises(RuntimeError, match="Done"):
+        _default_generate_world(tmp_path)
 
 
 def test_prepare_world_requires_rcon_password(tmp_path):

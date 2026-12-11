@@ -75,8 +75,9 @@ def write_whitelist(
     seen: set[str] = set()
     entries = []
     for name in (*bots, *operators):
-        if name and name not in seen:
-            seen.add(name)
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
             entries.append({"uuid": offline_uuid(name), "name": name})
     path = server_dir / "whitelist.json"
     path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
@@ -147,12 +148,13 @@ def _default_generate_world(server_dir: Path) -> None:
         text=True,
     )
     assert proc.stdout is not None and proc.stdin is not None
+    done = False
     try:
         for line in proc.stdout:
-            if "Done (" in line:
+            if not done and "Done (" in line:
+                done = True
                 proc.stdin.write("stop\n")
                 proc.stdin.flush()
-                break
         rc = proc.wait(timeout=60)
     finally:
         if proc.poll() is None:
@@ -160,6 +162,8 @@ def _default_generate_world(server_dir: Path) -> None:
             proc.wait()
     if rc != 0:
         raise RuntimeError(f"Minecraft server exited with code {rc} during world generation")
+    if not done:
+        raise RuntimeError("Minecraft server exited before reporting Done during world generation")
 
 
 def reset_world(archive_path: Path, server_dir: Path) -> Path:
@@ -200,11 +204,13 @@ def prepare_world(
     write_whitelist(server_dir, BOTS.values(), operators)
 
     if not archive_path.exists():
-        if not (server_dir / "world").exists():
-            world_generator(server_dir)
+        world_dir = server_dir / "world"
+        if world_dir.exists():
+            shutil.rmtree(world_dir)
+        world_generator(server_dir)
         worlds_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive_path, "w") as tar:
-            tar.add(server_dir / "world", arcname="world")
+            tar.add(world_dir, arcname="world")
 
     clone_mine_ai_mcp(server_dir / "mine-ai-mcp", runner=runner)
     return archive_path

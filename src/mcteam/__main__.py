@@ -1,17 +1,11 @@
 """CLI entry point for `python -m mcteam`."""
 
 import argparse
-import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from dotenv import dotenv_values
-
+from mcteam.config import read_env
 from mcteam.world import prepare_world
-
-
-def _read_env(path: Path = Path(".env")) -> dict[str, str]:
-    return {k: v for k, v in dotenv_values(path).items() if v is not None} | dict(os.environ)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -22,7 +16,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "prepare-world":
-        archive = prepare_world(root=Path("."), env=_read_env())
+        archive = prepare_world(root=Path("."), env=read_env())
         print(f"World prepared: {archive}")
         return 0
     return 1
