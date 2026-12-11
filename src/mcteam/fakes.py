@@ -1,0 +1,144 @@
+"""Offline fakes: FakeLlm (BaseLlm subclass) and fake mine-ai-mcp toolset (design decision 16)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from typing import Any, Callable
+
+from google.adk.models import BaseLlm, LlmRequest, LlmResponse
+from google.genai import types
+from pydantic import Field, PrivateAttr
+
+from mcteam.guards import INFO_TOOLS
+from mcteam.roles import Role
+
+
+class FakeLlm(BaseLlm):
+    """ADK BaseLlm subclass replaying scripted LlmResponses offline."""
+
+    model: str = "fake-llm"
+    responses: list[LlmResponse] = Field(default_factory=list)
+    _index: int = PrivateAttr(default=0)
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        if self._index < len(self.responses):
+            resp = self.responses[self._index]
+            self._index += 1
+        else:
+            resp = self.text_response("done")
+        yield resp
+
+    @staticmethod
+    def text_response(text: str) -> LlmResponse:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=text)]))
+
+    @staticmethod
+    def tool_call_response(name: str, args: dict[str, Any]) -> LlmResponse:
+        return LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part(function_call=types.FunctionCall(name=name, args=args))],
+            )
+        )
+
+    @staticmethod
+    def parallel_tool_call_response(calls: list[tuple[str, dict[str, Any]]]) -> LlmResponse:
+        parts = [types.Part(function_call=types.FunctionCall(name=n, args=a)) for n, a in calls]
+        return LlmResponse(content=types.Content(role="model", parts=parts))
+
+
+def make_scripted_responses() -> list[LlmResponse]:
+    """Return scripted responses covering all FakeLlm cases from design decision 16."""
+    return [
+        FakeLlm.tool_call_response("view_status", {"rationale": "Check bot health and position"}),
+        FakeLlm.tool_call_response("collect_block", {"rationale": ""}),
+        FakeLlm.tool_call_response("collect_block", {"rationale": "x" * 201}),
+        FakeLlm.parallel_tool_call_response([
+            ("navigate", {"rationale": "Walk to oak tree"}),
+            ("collect_block", {"rationale": "Chop oak log"}),
+        ]),
+        FakeLlm.tool_call_response("collect_block", {"_parse_error": "Expecting ',' delimiter", "_raw": "{bad json"}),
+        FakeLlm.tool_call_response("unknown_tool", {"rationale": "Try nonexistent tool"}),
+        FakeLlm.text_response("Turn complete."),
+    ]
+
+
+def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[Callable[..., dict[str, Any]]]:
+    """Return Python function tools matching the real mine-ai-mcp tool names in role.tools."""
+    shared = state if state is not None else {}
+    shared.setdefault("position", {"x": 0, "y": 64, "z": 0})
+    shared.setdefault("health", 20)
+    shared.setdefault("food", 20)
+    shared.setdefault("chat", [])
+    shared.setdefault("events", [])
+    shared.setdefault("pending_tools", set())
+    shared.setdefault("unretrieved", None)
+    shared.setdefault("seq", 0)
+
+    def _make_tool(tool_name: str) -> Callable[..., dict[str, Any]]:
+        def _fn(
+            rationale: str = "",
+            message: str = "",
+            text: str = "",
+            block: str = "",
+            item: str = "",
+            x: int | None = None,
+            y: int | None = None,
+            z: int | None = None,
+            wait_timeout_ms: int = 5000,
+            submission_id: str = "",
+            response_format: str = "json",
+        ) -> dict[str, Any]:
+            if tool_name == "view_status":
+                return {
+                    "ok": True,
+                    "bot": role.bot,
+                    "position": dict(shared["position"]),
+                    "health": shared["health"],
+                    "food": shared["food"],
+                    "events": list(shared["events"]),
+                }
+            if tool_name == "wait_for_action":
+                sub_id = shared.pop("unretrieved", None)
+                return {"ok": True, "status": "settled", "submission_id": sub_id or "none"}
+
+            if tool_name not in INFO_TOOLS and shared.get("unretrieved") is not None:
+                return {"ok": False, "error": "RESULT_NOT_RETRIEVED", "submission_id": shared["unretrieved"]}
+
+            if tool_name == "send_message":
+                msg = message or text
+                shared["chat"].append({"player": role.bot, "text": msg})
+                return {"ok": True, "status": "settled", "sent": msg}
+
+            if tool_name in shared.get("pending_tools", ()):
+                shared["seq"] += 1
+                sub_id = f"sub-{shared['seq']}"
+                shared["unretrieved"] = sub_id
+                return {"ok": True, "status": "pending", "submission_id": sub_id}
+
+            return {"ok": True, "tool": tool_name, "status": "settled"}
+
+        _fn.__name__ = tool_name
+        _fn.__doc__ = f"Fake mine-ai-mcp tool `{tool_name}` for offline testing."
+        return _fn
+
+    return [_make_tool(name) for name in sorted(role.tools)]
+
+
+def make_fake_read_recent_events(state: dict[str, Any]) -> Callable[..., dict[str, Any]]:
+    """Return a fake orchestrator-only `read_recent_events` callable with an advancing cursor."""
+    state.setdefault("events", [])
+    state.setdefault("events_cursor", 0)
+
+    def read_recent_events(*, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
+        events = state["events"]
+        cursor = int(state["events_cursor"])
+        unread = list(events[cursor:])
+        state["events_cursor"] = len(events)
+        return {"ok": True, "events": unread}
+
+    return read_recent_events

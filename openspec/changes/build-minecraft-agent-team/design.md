@@ -130,6 +130,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
   - Intents go to the run log and live view, never to `send_message`.
   - The host also stores rationales in its own database, which gives an independent record to check the log against.
 - **Calls the loop makes itself,** such as the per-turn `read_recent_events` and `view_status`, send a fixed rationale (`"orchestrator: per-turn observation"`). They are logged as observations, not intents.
+- **Local team-note tools** (`team_note_save`, `team_note_read`; decision 6) are our own run-scoped function tools without a `rationale` parameter and are exempt from the rationale check and `intent` logging.
 - **Why:** it reuses a field the host already enforces. Whether the model returns text next to its tool calls doesn't matter, so the empty-text deadlock can't happen. It needs no change to the tool schemas, and each intent is tied to exactly one tool call.
 - **Alternatives:**
   - The model's response text as the intent, captured with an `after_model_callback`. Rejected, because OpenAI-compatible servers often return tool calls with empty content, which would refuse every action.
