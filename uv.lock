@@ -270,6 +270,7 @@ dependencies = [
     { name = "google-adk" },
     { name = "litellm" },
     { name = "mcp" },
+    { name = "python-dotenv" },
 ]
 
 [package.dev-dependencies]
@@ -282,6 +283,7 @@ requires-dist = [
     { name = "google-adk", specifier = ">=2.16.0" },
     { name = "litellm", specifier = ">=1.112.2" },
     { name = "mcp", specifier = ">=2.3.0" },
+    { name = "python-dotenv", specifier = ">=1.2.4" },
 ]
 
 [package.metadata.requires-dev]

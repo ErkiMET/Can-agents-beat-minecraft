@@ -1,0 +1,82 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from mcteam.config import load_env
+from mcteam.roles import BOTS, COMMON, END_GAME, EXCLUDED, POOL, PORTAL_ENTRY, check_bot_names, load_roles
+
+ROOT = Path(__file__).parent.parent
+HOST_TOOLS = {l for l in (ROOT / "tests/host_tools.txt").read_text().splitlines() if l and not l.startswith("#")}
+MC_DATA = ROOT / "server/mine-ai-mcp/node_modules/minecraft-data/minecraft-data/data"
+
+
+def harness(tmp_path, role="Gatherer", **edit):
+    data = json.loads((ROOT / "memory/harness.json").read_text())
+    data[role] |= edit
+    path = tmp_path / "harness.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_missing_key_names_the_variable(tmp_path, monkeypatch):
+    monkeypatch.delenv("LEHMUS_API_KEY", raising=False)
+    (tmp_path / ".env").write_text("LEHMUS_BASE_URL=http://x\nMODEL=m\n")
+    with pytest.raises(SystemExit, match="LEHMUS_API_KEY"):
+        load_env(tmp_path / ".env")
+
+
+def test_env_file_is_read(tmp_path, monkeypatch):
+    for k in ("LEHMUS_API_KEY", "LEHMUS_BASE_URL", "MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    (tmp_path / ".env").write_text("LEHMUS_API_KEY=k\nLEHMUS_BASE_URL=http://x\nMODEL=m\n")
+    assert load_env(tmp_path / ".env")["MODEL"] == "m"
+
+
+def test_pool_is_on_host_and_excludes_forbidden():
+    assert POOL <= HOST_TOOLS
+    assert not POOL & EXCLUDED and not any(t.startswith("debug_") for t in POOL)
+
+
+def test_base_roles():
+    roles = load_roles(ROOT / "memory/harness.json")
+    assert [(r.role, r.bot, r.port) for r in roles] == [(role, bot, 25575 + i) for i, (role, bot) in enumerate(BOTS.items())]
+    for r in roles:
+        assert r.tools <= POOL
+        assert COMMON | PORTAL_ENTRY | END_GAME <= r.tools
+        assert all(f"{bot} = {role}" in r.instructions for role, bot in BOTS.items())
+        assert ("shield" in r.instructions) == (r.role != "Gatherer")
+        assert ("allow_without_shield" in r.instructions) == (r.role in ("Portal-Nether", "Pearls-Navigator"))
+    assert {r.role: r.tools - COMMON - END_GAME for r in roles}["Pearls-Navigator"] == {"barter", "locate_stronghold"}
+
+
+@pytest.mark.parametrize("tool", ["raw_action", "read_recent_events", "set_survival_policy", "debug_eval"])
+def test_harness_adding_excluded_tool_is_refused(tmp_path, tool):
+    with pytest.raises(ValueError, match=tool):
+        load_roles(harness(tmp_path, add_tools=[tool]))
+
+
+def test_harness_can_move_pool_tools(tmp_path):
+    gatherer = load_roles(harness(tmp_path, add_tools=["smelt_item"], instructions="Smelt food."))[0]
+    assert "smelt_item" in gatherer.tools and gatherer.instructions.endswith("Smelt food.")
+
+
+@pytest.mark.parametrize("tool", ["enter_end_portal", "shoot_dragon"])
+def test_harness_removing_shared_tool_is_refused(tmp_path, tool):
+    with pytest.raises(ValueError, match=tool):
+        load_roles(harness(tmp_path, remove_tools=[tool]))
+
+
+@pytest.mark.parametrize("bots", [["ab"], ["a-b"], ["x" * 17], ["Server"], ["Herobrine"], ["Gunther", "gunther"]])
+def test_bad_bot_names_are_refused(bots):
+    with pytest.raises(ValueError):
+        check_bot_names(bots)
+
+
+def test_bot_names_are_not_minecraft_names():
+    if not MC_DATA.exists():
+        pytest.skip("mine-ai-mcp clone missing: run prepare-world")
+    paths = json.loads((MC_DATA / "dataPaths.json").read_text())["pc"]["1.21.4"]
+    names = {e["name"].lower() for kind in ("entities", "items", "blocks") for e in json.loads((MC_DATA / paths[kind] / f"{kind}.json").read_text())}
+    assert len(names) > 1000
+    assert not {b.lower() for b in BOTS.values()} & names
