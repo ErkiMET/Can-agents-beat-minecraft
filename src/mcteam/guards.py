@@ -84,21 +84,19 @@ def make_player_guards(
             return err
         assert parsed is not None
 
-        rationale: str | None = None
-        if tool_name not in NOTE_TOOLS:
-            raw_rationale = parsed.get("rationale")
-            if not isinstance(raw_rationale, str):
-                return _refuse(tool_name, "empty_rationale", "state why in rationale")
-            rationale = " ".join(raw_rationale.splitlines()).strip()
-            if not rationale:
-                return _refuse(tool_name, "empty_rationale", "state why in rationale")
-            if len(rationale) > MAX_RATIONALE_LEN:
-                return _refuse(
-                    tool_name,
-                    "rationale_too_long",
-                    f"rationale too long ({len(rationale)} chars, max {MAX_RATIONALE_LEN}); make it shorter",
-                )
-            parsed["rationale"] = rationale
+        raw_rationale = parsed.get("rationale")
+        if not isinstance(raw_rationale, str):
+            return _refuse(tool_name, "empty_rationale", "state why in rationale")
+        rationale = " ".join(raw_rationale.splitlines()).strip()
+        if not rationale:
+            return _refuse(tool_name, "empty_rationale", "state why in rationale")
+        if len(rationale) > MAX_RATIONALE_LEN:
+            return _refuse(
+                tool_name,
+                "rationale_too_long",
+                f"rationale too long ({len(rationale)} chars, max {MAX_RATIONALE_LEN}); make it shorter",
+            )
+        parsed["rationale"] = rationale
 
         if tool_name not in INFO_TOOLS and first_action is not None:
             return _refuse(tool_name, "parallel_action", f"wait for the result of {first_action} first")
@@ -129,18 +127,17 @@ def make_player_guards(
         if tool_name not in INFO_TOOLS:
             first_action = tool_name
 
-        if tool_name not in NOTE_TOOLS:
-            call_id = getattr(tool_context, "function_call_id", None)
-            kind = "info" if tool_name in INFO_TOOLS else "action"
-            logger.log(
-                "intent",
-                player=role.bot,
-                role=role.role,
-                tool=tool_name,
-                kind=kind,
-                rationale=rationale,
-                call_id=call_id,
-            )
+        call_id = getattr(tool_context, "function_call_id", None)
+        kind = "info" if tool_name in INFO_TOOLS else "action"
+        logger.log(
+            "intent",
+            player=role.bot,
+            role=role.role,
+            tool=tool_name,
+            kind=kind,
+            rationale=rationale,
+            call_id=call_id,
+        )
         return None
 
     def on_tool_error_callback(tool: Any, args: Any, tool_context: Any, error: Exception) -> dict[str, Any]:

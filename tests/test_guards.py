@@ -117,13 +117,40 @@ def test_one_game_action_per_response_allows_info_tools_and_resets(tmp_path: Pat
     assert recs[1]["kind"] == "action"
 
 
-def test_team_note_tools_require_no_rationale_and_are_allowed(tmp_path: Path):
+def test_team_note_tools_require_rationale_and_log_intent(tmp_path: Path):
     logger = RunLogger(tmp_path / "run.jsonl")
     guards = make_player_guards(_gatherer(), logger)
 
-    assert guards.before_tool_callback(_tool("team_note_save"), {"text": "Chest at spawn"}, _ctx()) is None
-    assert guards.before_tool_callback(_tool("team_note_read"), {"n": 10}, _ctx()) is None
+    err_save = guards.before_tool_callback(_tool("team_note_save"), {"text": "Chest at spawn"}, _ctx())
+    assert err_save is not None and "error" in err_save
+    err_read = guards.before_tool_callback(_tool("team_note_read"), {"n": 10}, _ctx())
+    assert err_read is not None and "error" in err_read
+
+    assert (
+        guards.before_tool_callback(
+            _tool("team_note_save"),
+            {"text": "Chest at spawn", "rationale": "Share chest location"},
+            _ctx("n1"),
+        )
+        is None
+    )
+    assert (
+        guards.before_tool_callback(
+            _tool("team_note_read"),
+            {"rationale": "Check team notes", "n": 10},
+            _ctx("n2"),
+        )
+        is None
+    )
     logger.close()
+
+    recs = _records(tmp_path / "run.jsonl")
+    assert [r["type"] for r in recs] == ["refusal", "refusal", "intent", "intent"]
+    assert all(r["reason"] == "empty_rationale" for r in recs[:2])
+    assert [(r["tool"], r["kind"]) for r in recs[2:]] == [
+        ("team_note_save", "info"),
+        ("team_note_read", "info"),
+    ]
 
 
 def test_chat_rules_command_length_and_rate_limit(tmp_path: Path):
