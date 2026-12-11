@@ -6,7 +6,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 **Can agents beat Minecraft?** This is a University of Oulu AI Engineering group project (3 students), due **18.12.2026**. A team of LLM agents built with **Google ADK** (Python) plays Minecraft through **mine-ai-mcp** tools and tries to defeat the Ender Dragon. Course requirements: at least 3 agents, a multi-agent orchestration pattern, at least 1 tool call, an agent framework, code that runs without errors, and a **public** GitHub repo. Code from course assignments 2 and 3 must not be reused.
 
-**Status:** planning is done; there is no implementation yet. Work is spec-driven with OpenSpec.
+**Status:** implementation is in progress (spec-driven with OpenSpec).
 
 ## Where the plan lives
 
@@ -59,20 +59,22 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 - `openspec list` / `openspec status --change build-minecraft-agent-team`: show plan state.
 - `openspec validate build-minecraft-agent-team --strict`: validate the change after editing it.
-- Planned, not yet implemented (see `design.md` decision 11):
-  - `uv run python -m mcteam prepare-world`
+- `uv run pytest`
+- `uv run ruff check` (linter)
+- `uv run ty check` (type checker and language server)
+- `uv run python -m mcteam prepare-world`
+- Planned (see `design.md` decision 11):
   - `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, where `--minutes` defaults to 30
-  - `uv run pytest`
 
 ## Git workflow
 
 Every change reaches `main` through a pull request:
 
 1. Branch from an up-to-date `main`, one branch per issue: `git switch -c <issue-number>-<slug>`.
-2. Push the branch and open a PR. Fill in the template: `Closes #<issue>` and the `tasks.md` items the PR ticks.
+2. Push the branch and open a draft PR (`gh pr create --draft`). Fill in the template: `Closes #<issue>` and the `tasks.md` items the PR ticks.
 3. Merge with `gh pr merge <pr> --merge --delete-branch` once the user approves.
 
-A checked-in hook (`.claude/hooks/block_push_to_main.py`) refuses any `git push` that would update `main`. When it fires, push a branch instead.
+A checked-in hook (`.claude/hooks/block_push_to_main.py`) refuses any `git push` to `main` or to branches not matching `<issue-number>-<slug>`. When it fires, push a matching issue branch instead.
 
 ## Logs
 
