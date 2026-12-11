@@ -1,0 +1,137 @@
+"""Tests for FakeLlm and fake toolset integrated with guards and ADK InMemoryRunner (tasks 9.4, 9.6)."""
+
+import asyncio
+import json
+from pathlib import Path
+
+from google.adk.agents import Agent
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+
+from mcteam.fakes import FakeLlm, make_fake_toolset, make_scripted_responses
+from mcteam.guards import make_player_guards
+from mcteam.log import RunLogger
+from mcteam.roles import Role
+
+
+def _gatherer() -> Role:
+    return Role(
+        role="Gatherer",
+        bot="Gunther",
+        port=25575,
+        instructions="Gather wood and food.",
+        tools=frozenset({
+            "view_status", "navigate", "collect_block", "send_message", "wait_for_action",
+        }),
+    )
+
+
+def test_fake_toolset_matches_role_tools_and_supports_pending_settled_and_unretrieved():
+    role = _gatherer()
+    state = {"pending_tools": {"collect_block"}, "events": [
+        {"channel": "chat", "username": "WillSmith", "text": "Need wood", "direction": "incoming"},
+        {"channel": "whisper", "username": "Server", "text": "Stay on role", "direction": "incoming"},
+        {"channel": "chat", "username": "Gunther", "text": "On my way", "direction": "outgoing"},
+    ]}
+    tools = {fn.__name__: fn for fn in make_fake_toolset(role, state=state)}
+    assert set(tools) == set(role.tools)
+
+    # collect_block goes pending -> RESULT_NOT_RETRIEVED on next action -> wait_for_action settles it.
+    res1 = tools["collect_block"](rationale="Chop oak log")
+    assert res1["status"] == "pending"
+    assert res1["submission_id"]
+
+    res_busy = tools["navigate"](rationale="Walk away before waiting")
+    assert res_busy["error"] == "RESULT_NOT_RETRIEVED"
+
+    res_wait = tools["wait_for_action"](rationale="Wait for chop to finish")
+    assert res_wait["status"] == "settled"
+
+    # Now a new action succeeds.
+    res2 = tools["navigate"](rationale="Walk to base")
+    assert res2["status"] == "settled"
+
+
+def test_fake_llm_with_adk_runner_and_guards_offline(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    state: dict = {}
+    tools = make_fake_toolset(role, state=state)
+
+    responses = [
+        # 1. Empty rationale -> refused by guard
+        FakeLlm.tool_call_response("collect_block", {"rationale": ""}),
+        # 2. Over-long rationale -> refused by guard
+        FakeLlm.tool_call_response("collect_block", {"rationale": "r" * 201}),
+        # 3. Two parallel game actions -> first allowed, second refused
+        FakeLlm.parallel_tool_call_response([
+            ("navigate", {"rationale": "Walk to oak tree"}),
+            ("collect_block", {"rationale": "Chop oak tree"}),
+        ]),
+        # 4. Valid info + valid action -> both allowed
+        FakeLlm.parallel_tool_call_response([
+            ("view_status", {"rationale": "Check position before chopping"}),
+            ("collect_block", {"rationale": "Chop oak log for crafting table"}),
+        ]),
+        # 5. Plain text final response
+        FakeLlm.text_response("Collected oak logs."),
+    ]
+    llm = FakeLlm(responses=responses)
+    agent = Agent(
+        name=role.bot,
+        model=llm,
+        instruction=role.instructions,
+        tools=tools,
+        before_tool_callback=guards.before_tool_callback,
+        after_model_callback=guards.after_model_callback,
+        on_tool_error_callback=guards.on_tool_error_callback,
+    )
+
+    async def _run() -> str:
+        runner = InMemoryRunner(agent=agent, app_name="test")
+        session = await runner.session_service.create_session(app_name="test", user_id="u")
+        msg = types.Content(role="user", parts=[types.Part(text="Start turn")])
+        reply = ""
+        async for event in runner.run_async(user_id="u", session_id=session.id, new_message=msg):
+            if event.is_final_response() and event.content and event.content.parts:
+                reply += "".join(p.text or "" for p in event.content.parts)
+        return reply
+
+    reply = asyncio.run(_run())
+    logger.close()
+
+    assert "Collected oak logs." in reply
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    refusals = [r for r in records if r["type"] == "refusal"]
+    intents = [r for r in records if r["type"] == "intent"]
+    assert [r["reason"] for r in refusals] == ["empty_rationale", "rationale_too_long", "parallel_action"]
+    assert [(i["tool"], i["kind"]) for i in intents] == [
+        ("navigate", "action"),
+        ("view_status", "info"),
+        ("collect_block", "action"),
+    ]
+
+
+def test_scripted_responses_include_malformed_json_and_unknown_tool_handled_safely(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+
+    scripted = make_scripted_responses()
+    assert len(scripted) >= 7  # valid, empty, over-long, parallel, malformed JSON, unknown tool, plain text
+
+    # Malformed JSON args and unknown tool from scripted responses turn into error dicts, never exceptions.
+    for resp in scripted:
+        if not resp.content or not resp.content.parts:
+            continue
+        for part in resp.content.parts:
+            fc = part.function_call
+            if fc is None:
+                continue
+            err, _ = guards.validate_tool_call(fc.name or "", fc.args or {})
+            if fc.name in ("unknown_tool",):
+                assert err is not None and "error" in err
+            if isinstance(fc.args, dict) and "_parse_error" in fc.args:
+                assert err is not None and "error" in err
+    logger.close()
