@@ -1,0 +1,188 @@
+"""Tests for player guards: role allow-list, rationale, 1-action-per-response, chat rules, and malformed calls (tasks 3.3, 3.4, 9.4)."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from mcteam.guards import INFO_TOOLS, make_player_guards
+from mcteam.log import RunLogger
+from mcteam.roles import Role
+
+
+def _gatherer() -> Role:
+    return Role(
+        role="Gatherer",
+        bot="Gunther",
+        port=25575,
+        instructions="Gather wood and food.",
+        tools=frozenset({
+            "view_status", "navigate", "collect_block", "send_message", "wait_for_action",
+        }),
+    )
+
+
+def _tool(name: str) -> SimpleNamespace:
+    return SimpleNamespace(name=name)
+
+
+def _ctx(call_id: str = "call-1") -> SimpleNamespace:
+    return SimpleNamespace(function_call_id=call_id, invocation_id="inv-1")
+
+
+def _records(log_path: Path) -> list[dict]:
+    return [json.loads(line) for line in log_path.read_text().splitlines()]
+
+
+def test_info_tools_constant():
+    assert INFO_TOOLS == frozenset({
+        "view_status", "view_blocks", "view_frontier", "view_crafting_requirements",
+        "wait_for_action", "team_note_read", "team_note_save",
+    })
+
+
+def test_out_of_role_tool_is_refused_naming_allowed_tools(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    res = guards.before_tool_callback(_tool("smelt_item"), {"rationale": "Smelt iron ore"}, _ctx())
+    logger.close()
+
+    assert res is not None and "error" in res
+    assert "view_status" in res["error"]
+    assert "collect_block" in res["error"]
+    recs = _records(tmp_path / "run.jsonl")
+    assert len(recs) == 1
+    assert recs[0]["type"] == "refusal"
+    assert recs[0]["tool"] == "smelt_item"
+
+
+def test_rationale_trimmed_and_multiline_joined_and_logged_as_intent(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    args = {"block": "oak_log", "rationale": "  Chop oak logs\nfor crafting table  "}
+    res = guards.before_tool_callback(_tool("collect_block"), args, _ctx("c-42"))
+    logger.close()
+
+    assert res is None
+    assert args["rationale"] == "Chop oak logs for crafting table"
+    recs = _records(tmp_path / "run.jsonl")
+    assert len(recs) == 1
+    assert recs[0]["type"] == "intent"
+    assert recs[0]["kind"] == "action"
+    assert recs[0]["rationale"] == "Chop oak logs for crafting table"
+    assert recs[0]["call_id"] == "c-42"
+
+
+def test_empty_and_overlong_rationale_refused_without_truncation(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    empty_res = guards.before_tool_callback(_tool("collect_block"), {"rationale": "  \n  "}, _ctx())
+    assert empty_res == {"error": "state why in rationale"}
+
+    long_text = "x" * 201
+    long_args = {"rationale": long_text}
+    long_res = guards.before_tool_callback(_tool("collect_block"), long_args, _ctx())
+    logger.close()
+
+    assert long_res is not None and "error" in long_res
+    assert long_args["rationale"] == long_text  # never truncated
+    recs = _records(tmp_path / "run.jsonl")
+    assert [r["type"] for r in recs] == ["refusal", "refusal"]
+
+
+def test_one_game_action_per_response_allows_info_tools_and_resets(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    # Info tool does not consume the action slot.
+    assert guards.before_tool_callback(_tool("view_status"), {"rationale": "Check health"}, _ctx("c1")) is None
+    # First game action is allowed.
+    assert guards.before_tool_callback(_tool("navigate"), {"rationale": "Walk to trees"}, _ctx("c2")) is None
+    # Another info tool is still allowed.
+    assert guards.before_tool_callback(_tool("view_status"), {"rationale": "Check position"}, _ctx("c3")) is None
+    # Second game action in the same response is refused.
+    second = guards.before_tool_callback(_tool("collect_block"), {"rationale": "Chop tree"}, _ctx("c4"))
+    assert second == {"error": "wait for the result of navigate first"}
+
+    # Resetting for the next model response allows a new game action.
+    guards.reset_response()
+    assert guards.before_tool_callback(_tool("collect_block"), {"rationale": "Chop tree now"}, _ctx("c5")) is None
+    logger.close()
+
+    recs = _records(tmp_path / "run.jsonl")
+    assert [r["type"] for r in recs] == ["intent", "intent", "intent", "refusal", "intent"]
+    assert recs[0]["kind"] == "info"
+    assert recs[1]["kind"] == "action"
+
+
+def test_team_note_tools_require_no_rationale_and_are_allowed(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    assert guards.before_tool_callback(_tool("team_note_save"), {"text": "Chest at spawn"}, _ctx()) is None
+    assert guards.before_tool_callback(_tool("team_note_read"), {"n": 10}, _ctx()) is None
+    logger.close()
+
+
+def test_chat_rules_command_length_and_rate_limit(tmp_path: Path):
+    now = [100.0]
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger, chat_limit=3, chat_window_s=10.0, clock=lambda: now[0])
+
+    # Leading slash refused.
+    cmd_res = guards.before_tool_callback(
+        _tool("send_message"), {"message": "/gamemode creative", "rationale": "Try command"}, _ctx()
+    )
+    assert cmd_res is not None and "error" in cmd_res
+
+    # Over 200 chars refused.
+    long_res = guards.before_tool_callback(
+        _tool("send_message"), {"message": "a" * 201, "rationale": "Too long"}, _ctx()
+    )
+    assert long_res is not None and "error" in long_res
+
+    # 3 valid messages within 10s succeed; 4th is refused.
+    for i in range(3):
+        guards.reset_response()
+        assert guards.before_tool_callback(
+            _tool("send_message"), {"message": f"msg {i}", "rationale": "Coordinate"}, _ctx()
+        ) is None
+        now[0] += 1.0
+
+    guards.reset_response()
+    rate_res = guards.before_tool_callback(
+        _tool("send_message"), {"message": "msg 3", "rationale": "Too fast"}, _ctx()
+    )
+    assert rate_res is not None and "error" in rate_res
+
+    # Advancing past the 10s window allows sending again.
+    now[0] += 10.0
+    guards.reset_response()
+    assert guards.before_tool_callback(
+        _tool("send_message"), {"message": "msg after window", "rationale": "Update team"}, _ctx()
+    ) is None
+    logger.close()
+
+
+def test_malformed_json_and_unknown_tool_return_error_dicts_not_exceptions(tmp_path: Path):
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(_gatherer(), logger)
+
+    err_json, parsed = guards.validate_tool_call("collect_block", "{bad json")
+    assert parsed is None
+    assert err_json is not None and "error" in err_json
+
+    err_unknown, parsed2 = guards.validate_tool_call("unknown_hallucinated_tool", '{"rationale": "hi"}')
+    assert parsed2 is None
+    assert err_unknown is not None and "error" in err_unknown
+
+    # on_tool_error_callback turns exceptions into error dicts and logs refusal.
+    cb_err = guards.on_tool_error_callback(_tool("collect_block"), {}, _ctx(), ValueError("boom"))
+    assert cb_err == {"error": "boom"}
+    logger.close()
+
+    recs = _records(tmp_path / "run.jsonl")
+    assert all(r["type"] == "refusal" for r in recs)
+    assert len(recs) == 3
