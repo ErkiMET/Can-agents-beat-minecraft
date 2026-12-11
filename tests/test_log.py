@@ -73,3 +73,25 @@ def test_logger_redacts_secrets_and_auth_headers_recursively(tmp_path: Path):
     assert rec["nested"]["Authorization"] == "[REDACTED]"
     assert rec["nested"]["details"][1]["authorization"] == "[REDACTED]"
     assert "[REDACTED]" in rec["error"]
+
+
+def test_logger_redacts_non_string_objects_and_quoted_auth_headers(tmp_path: Path):
+    log_path = tmp_path / "run.jsonl"
+    api_key = "lehmus-secret-12345"
+    logger = RunLogger(log_path, secrets=[api_key])
+
+    exc = RuntimeError(f"HTTP 401 key={api_key} Authorization: Bearer tok_exc_999")
+    logger.log(
+        "llm_call",
+        error=exc,
+        headers_repr="{'Authorization': 'Basic dXNlcjpwYXNz'}",
+    )
+    logger.close()
+
+    raw = log_path.read_text()
+    assert api_key not in raw
+    assert "tok_exc_999" not in raw
+    assert "dXNlcjpwYXNz" not in raw
+    rec = json.loads(raw.strip())
+    assert "[REDACTED]" in rec["error"]
+    assert "[REDACTED]" in rec["headers_repr"]

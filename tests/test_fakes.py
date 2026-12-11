@@ -159,24 +159,13 @@ def test_fake_read_recent_events_advances_cursor_and_is_not_in_toolset():
     assert [e["text"] for e in second["events"]] == ["portal up"]
 
 
-def test_in_memory_runner_routes_unknown_tool_to_error_and_recovers(tmp_path: Path):
-    import asyncio
-    from google.adk.agents import LlmAgent
-    from google.adk.runners import InMemoryRunner
-    from google.genai import types
-
+def _run_fake_turn(tmp_path: Path, responses: list) -> tuple[str, list[dict]]:
     role = _gatherer()
     logger = RunLogger(tmp_path / "run.jsonl")
     guards = make_player_guards(role, logger)
-    llm = FakeLlm(
-        responses=[
-            FakeLlm.tool_call_response("unknown_tool", {"rationale": "Try nonexistent tool"}),
-            FakeLlm.text_response("recovered"),
-        ]
-    )
-    agent = LlmAgent(
+    agent = Agent(
         name=role.bot,
-        model=llm,
+        model=FakeLlm(responses=responses),
         instruction=role.instructions,
         tools=make_fake_toolset(role),
         before_tool_callback=guards.before_tool_callback,
@@ -199,9 +188,34 @@ def test_in_memory_runner_routes_unknown_tool_to_error_and_recovers(tmp_path: Pa
 
     reply = asyncio.run(_run())
     logger.close()
-    assert reply == "recovered"
     records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    return reply, records
+
+
+def test_in_memory_runner_routes_unknown_tool_to_error_and_recovers(tmp_path: Path):
+    reply, records = _run_fake_turn(
+        tmp_path,
+        [
+            FakeLlm.tool_call_response("unknown_tool", {"rationale": "Try nonexistent tool"}),
+            FakeLlm.text_response("recovered"),
+        ],
+    )
+    assert reply == "recovered"
     assert any(
         r["type"] == "refusal" and r["tool"] == "unknown_tool" and r["reason"] in ("out_of_role", "tool_error")
         for r in records
     )
+
+
+def test_in_memory_runner_handles_malformed_args_and_recovers(tmp_path: Path):
+    reply, records = _run_fake_turn(
+        tmp_path,
+        [
+            FakeLlm.tool_call_response("collect_block", {"rationale": "Mine stone", "x": "not_an_int"}),
+            FakeLlm.tool_call_response("collect_block", {"_parse_error": "Expecting ',' delimiter", "_raw": "{bad json"}),
+            FakeLlm.text_response("recovered"),
+        ],
+    )
+    assert reply == "recovered"
+    refusals = [r for r in records if r["type"] == "refusal" and r["tool"] == "collect_block"]
+    assert [r["reason"] for r in refusals] == ["malformed_json"]

@@ -16,7 +16,9 @@ RECORD_TYPES = frozenset({
 })
 
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
-_AUTH_HEADER_RE = re.compile(r"(?i)\bAuthorization\s*:\s*[^\s,;]+(?:\s+[^\s,;]+)?")
+_AUTH_HEADER_RE = re.compile(
+    r"""(?i)(['"]?)\bAuthorization\1\s*:\s*(?:(['"])[^'"]*\2|[^\s,;]+(?:\s+[^\s,;]+)?)"""
+)
 REDACTED = "[REDACTED]"
 
 
@@ -34,7 +36,9 @@ def redact_value(value: Any, secrets: tuple[str, ...]) -> Any:
         }
     if isinstance(value, (list, tuple)):
         return [redact_value(item, secrets) for item in value]
-    return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact_value(str(value), secrets)
 
 
 class RunLogger:
