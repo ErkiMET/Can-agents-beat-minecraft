@@ -3,6 +3,7 @@ import io
 import json
 import subprocess
 import tarfile
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -135,7 +136,7 @@ def test_clone_mine_ai_mcp_checks_out_pinned_commit_and_installs(tmp_path):
 
 def test_clone_mine_ai_mcp_refuses_commit_mismatch(tmp_path):
     dest = tmp_path / "mine-ai-mcp"
-    dest.mkdir()
+    (dest / ".git").mkdir(parents=True)
     _, fake_runner = _make_fake_runner(head="deadbeef")
 
     with pytest.raises(RuntimeError, match=PINNED_COMMIT):
@@ -274,3 +275,137 @@ def test_cli_prepare_world_subcommand_invokes_prepare_world(tmp_path, monkeypatc
     assert called["root"] == Path(".")
     assert called["env"]["ACCEPT_MINECRAFT_EULA"] == "true"
     assert called["env"]["RCON_PASSWORD"] == "pw"
+
+
+def test_clone_mine_ai_mcp_refuses_existing_dir_that_is_not_a_clone(tmp_path):
+    dest = tmp_path / "mine-ai-mcp"
+    dest.mkdir()  # e.g. left behind by an interrupted clone
+    commands, fake_runner = _make_fake_runner()
+
+    with pytest.raises(RuntimeError, match="not a git clone"):
+        clone_mine_ai_mcp(dest, runner=fake_runner)
+    assert commands == []
+
+
+@pytest.mark.parametrize("commit_present", [True, False])
+def test_clone_mine_ai_mcp_fetches_pinned_commit_only_when_missing(tmp_path, commit_present):
+    dest = tmp_path / "mine-ai-mcp"
+    (dest / ".git").mkdir(parents=True)
+    commands, base_runner = _make_fake_runner()
+
+    def runner(cmd, **kwargs):
+        if "cat-file" in cmd and not commit_present:
+            commands.append((cmd, kwargs))
+            raise subprocess.CalledProcessError(1, cmd)
+        return base_runner(cmd, **kwargs)
+
+    clone_mine_ai_mcp(dest, runner=runner)
+    git_cmds = [c[0][3] for c in commands if c[0][:2] == ["git", "-C"]]
+    expected = ["cat-file", "checkout", "rev-parse"] if commit_present else ["cat-file", "fetch", "checkout", "rev-parse"]
+    assert git_cmds == expected
+    assert not any(c[0][:2] == ["git", "clone"] for c in commands)
+
+
+def _archive(tmp_path: Path, files: dict[str, bytes]) -> Path:
+    src = tmp_path / "src"
+    for rel, data in files.items():
+        (src / "world" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / "world" / rel).write_bytes(data)
+    archive_path = tmp_path / "seed.tar"
+    with tarfile.open(archive_path, "w") as tar:
+        tar.add(src / "world", arcname="world")
+    return archive_path
+
+
+def _modified_world(tmp_path: Path) -> Path:
+    server_dir = tmp_path / "server"
+    (server_dir / "world").mkdir(parents=True)
+    (server_dir / "world" / "level.dat").write_bytes(b"modified-level")
+    return server_dir
+
+
+def test_reset_world_refuses_archive_without_level_dat_and_keeps_world(tmp_path):
+    archive_path = _archive(tmp_path, {"region/r.0.0.mca": b"region"})
+    server_dir = _modified_world(tmp_path)
+
+    with pytest.raises(RuntimeError, match="level.dat"):
+        reset_world(archive_path, server_dir)
+    assert (server_dir / "world" / "level.dat").read_bytes() == b"modified-level"
+    assert sorted(p.name for p in server_dir.iterdir()) == ["world"]
+
+
+def test_reset_world_keeps_world_intact_when_it_cannot_be_moved(tmp_path, monkeypatch):
+    archive_path = _archive(tmp_path, {"level.dat": b"pristine-level"})
+    server_dir = _modified_world(tmp_path)
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if self == server_dir / "world":
+            raise PermissionError("session.lock is in use")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(PermissionError):
+        reset_world(archive_path, server_dir)
+    assert (server_dir / "world" / "level.dat").read_bytes() == b"modified-level"
+
+    monkeypatch.setattr(Path, "rename", real_rename)  # the next reset cleans up and succeeds
+    reset_world(archive_path, server_dir)
+    assert (server_dir / "world" / "level.dat").read_bytes() == b"pristine-level"
+    assert sorted(p.name for p in server_dir.iterdir()) == ["world"]
+
+
+def test_prepare_world_interrupted_archive_is_not_treated_as_finished(tmp_path, monkeypatch):
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "server.jar").write_bytes(b"jar-bytes")
+    _, fake_runner = _make_fake_runner()
+    generated = []
+
+    def fake_generator(server_dir: Path):
+        generated.append(1)
+        (server_dir / "world").mkdir(exist_ok=True)
+        (server_dir / "world" / "level.dat").write_bytes(b"pristine")
+
+    env = {"ACCEPT_MINECRAFT_EULA": "true", "RCON_PASSWORD": "pw"}
+    real_add = tarfile.TarFile.add
+
+    def failing_add(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, "add", failing_add)
+    with pytest.raises(OSError):
+        prepare_world(root=tmp_path, env=env, runner=fake_runner, world_generator=fake_generator)
+    assert not (tmp_path / "worlds" / f"seed-{SEED}.tar").exists()
+
+    monkeypatch.setattr(tarfile.TarFile, "add", real_add)
+    archive = prepare_world(root=tmp_path, env=env, runner=fake_runner, world_generator=fake_generator)
+    assert len(generated) == 2  # the interrupted run did not count as a finished archive
+    with tarfile.open(archive, "r") as tar:
+        assert "world/level.dat" in tar.getnames()
+
+
+def test_default_generate_world_kills_server_that_never_reports_done(tmp_path, monkeypatch):
+    killed = threading.Event()
+
+    class StalledStdout:
+        def __iter__(self):
+            yield "Preparing spawn area: 0%\n"
+            killed.wait(5)  # a stalled server keeps the pipe open until it is killed
+
+    class FakeProc:
+        stdout = StalledStdout()
+        stdin = io.StringIO()
+
+        def kill(self):
+            killed.set()
+
+        def wait(self, timeout=None):
+            return -9 if killed.is_set() else 0
+
+        def poll(self):
+            return -9 if killed.is_set() else None
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
+    with pytest.raises(RuntimeError, match="within 0.2 s"):
+        _default_generate_world(tmp_path, timeout_s=0.2)
+    assert killed.is_set()

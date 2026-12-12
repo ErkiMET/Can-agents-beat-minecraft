@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tarfile
+import threading
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -20,6 +22,7 @@ DEFAULT_RCON_PORT = 25585
 MINE_AI_MCP_REPO = "https://github.com/aibengineering/mine-ai-mcp.git"
 MOJANG_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 EULA_URL = "https://aka.ms/MinecraftEULA"
+WORLD_GEN_TIMEOUT_S = 600.0
 
 
 def offline_uuid(username: str) -> str:
@@ -129,6 +132,15 @@ def clone_mine_ai_mcp(
     if not dest_dir.exists():
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
         runner(["git", "clone", repo_url, str(dest_dir)])
+    elif not (dest_dir / ".git").exists():
+        raise RuntimeError(
+            f"{dest_dir} exists but is not a git clone (an interrupted clone?). Delete it and run prepare-world again."
+        )
+    try:
+        runner(["git", "-C", str(dest_dir), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+    except subprocess.CalledProcessError:
+        # An older clone may predate the pinned commit; fetch only then, so offline re-runs still work.
+        runner(["git", "-C", str(dest_dir), "fetch", "origin", commit])
     runner(["git", "-C", str(dest_dir), "checkout", commit])
     head = runner(["git", "-C", str(dest_dir), "rev-parse", "HEAD"], capture_output=True).stdout.strip()
     if head != commit:
@@ -137,7 +149,7 @@ def clone_mine_ai_mcp(
     return dest_dir
 
 
-def _default_generate_world(server_dir: Path) -> None:
+def _default_generate_world(server_dir: Path, timeout_s: float = WORLD_GEN_TIMEOUT_S) -> None:
     """Run the vanilla server once until `Done` to generate the initial world, then stop it."""
     proc = subprocess.Popen(
         ["java", "-Xmx2G", "-jar", "server.jar", "--nogui"],
@@ -149,6 +161,15 @@ def _default_generate_world(server_dir: Path) -> None:
     )
     assert proc.stdout is not None and proc.stdin is not None
     done = False
+    # A server that stalls but keeps stdout open would block the read loop forever; kill it at the deadline.
+    timed_out = threading.Event()
+
+    def _kill_at_deadline() -> None:
+        timed_out.set()
+        proc.kill()
+
+    deadline = threading.Timer(timeout_s, _kill_at_deadline)
+    deadline.start()
     try:
         for line in proc.stdout:
             if not done and "Done (" in line:
@@ -157,9 +178,12 @@ def _default_generate_world(server_dir: Path) -> None:
                 proc.stdin.flush()
         rc = proc.wait(timeout=60)
     finally:
+        deadline.cancel()
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+    if timed_out.is_set():
+        raise RuntimeError(f"Minecraft server did not finish world generation within {timeout_s:g} s and was killed")
     if rc != 0:
         raise RuntimeError(f"Minecraft server exited with code {rc} during world generation")
     if not done:
@@ -171,11 +195,24 @@ def reset_world(archive_path: Path, server_dir: Path) -> Path:
     if not archive_path.exists():
         raise FileNotFoundError(f"World archive not found: {archive_path}")
     world_dir = server_dir / "world"
-    if world_dir.exists():
-        shutil.rmtree(world_dir)
-    server_dir.mkdir(parents=True, exist_ok=True)
+    staging = server_dir / ".world-reset"  # extract beside `world` so the final swap is a same-disk rename
+    old = server_dir / ".world-old"
+    for leftover in (staging, old):
+        if leftover.exists():
+            shutil.rmtree(leftover)
+    staging.mkdir(parents=True)
     with tarfile.open(archive_path, "r") as tar:
-        tar.extractall(server_dir, filter="data")
+        tar.extractall(staging, filter="data")
+    if not (staging / "world" / "level.dat").is_file():
+        shutil.rmtree(staging)
+        raise RuntimeError(f"World archive {archive_path} has no world/level.dat; run prepare-world again")
+    # `world` is only touched once the new copy is complete; if this rename fails (e.g. a locked file), it is intact.
+    if world_dir.exists():
+        world_dir.rename(old)
+    (staging / "world").rename(world_dir)
+    shutil.rmtree(staging)
+    if old.exists():
+        shutil.rmtree(old)
     return world_dir
 
 
@@ -209,8 +246,11 @@ def prepare_world(
             shutil.rmtree(world_dir)
         world_generator(server_dir)
         worlds_dir.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(archive_path, "w") as tar:
+        # Write beside the archive and rename at the end: an interrupted write must never look like a finished one.
+        partial = archive_path.with_name(archive_path.name + ".part")
+        with tarfile.open(partial, "w") as tar:
             tar.add(world_dir, arcname="world")
+        os.replace(partial, archive_path)
 
     clone_mine_ai_mcp(server_dir / "mine-ai-mcp", runner=runner)
     return archive_path
