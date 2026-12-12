@@ -59,6 +59,8 @@ def test_logger_redacts_secrets_and_auth_headers_recursively(tmp_path: Path):
             "Authorization": "Bearer secret-header-token",
             "details": [f"rcon={rcon_pw}", {"authorization": "Basic dXNlcjpwYXNz"}],
         },
+        headers={"Proxy-Authorization": "Basic cHJveHk=", "X-Api-Key": "rotated-key-1", "access_token": "at-2"},
+        usage={"prompt_tokens": 120, "completion_tokens": 30},
     )
     logger.close()
 
@@ -73,6 +75,8 @@ def test_logger_redacts_secrets_and_auth_headers_recursively(tmp_path: Path):
     assert rec["nested"]["Authorization"] == "[REDACTED]"
     assert rec["nested"]["details"][1]["authorization"] == "[REDACTED]"
     assert "[REDACTED]" in rec["error"]
+    assert set(rec["headers"].values()) == {"[REDACTED]"}
+    assert rec["usage"] == {"prompt_tokens": 120, "completion_tokens": 30}
 
 
 def test_logger_redacts_non_string_objects_and_quoted_auth_headers(tmp_path: Path):

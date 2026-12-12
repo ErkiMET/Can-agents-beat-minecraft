@@ -8,6 +8,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from google.genai import types
+
 from mcteam.log import RunLogger
 from mcteam.roles import Role
 
@@ -25,7 +27,7 @@ class PlayerGuards:
     """Bundle of ADK callbacks and helpers enforcing player rules for one role."""
 
     before_tool_callback: Callable[[Any, Any, Any], dict[str, Any] | None]
-    after_model_callback: Callable[[Any, Any], None]
+    after_model_callback: Callable[[Any, Any], Any]
     on_tool_error_callback: Callable[[Any, Any, Any, Exception], dict[str, Any]]
     reset_response: Callable[[], None]
     validate_tool_call: Callable[[str, Any], tuple[dict[str, Any] | None, dict[str, Any] | None]]
@@ -52,9 +54,19 @@ def make_player_guards(
         nonlocal first_action
         first_action = None
 
-    def after_model_callback(callback_context: Any, llm_response: Any) -> None:
+    def after_model_callback(callback_context: Any, llm_response: Any) -> Any:
         reset_response()
-        return None
+        # ADK's LiteLlm drops calls whose arguments are not a JSON object and only flags the response,
+        # so before_tool_callback never sees them; turn the flag into a refusal the model can read.
+        if getattr(llm_response, "error_code", None) != types.FinishReason.MALFORMED_FUNCTION_CALL:
+            return None
+        detail = llm_response.error_message or "tool call arguments were not a valid JSON object"
+        _refuse(detail.rsplit(": ", 1)[-1], "malformed_json", detail)
+        feedback = types.Part(text=f"[guard] Tool call discarded: {detail}. Call it again with a JSON object.")
+        if llm_response.content is None:
+            llm_response.content = types.Content(role="model", parts=[])
+        llm_response.content.parts = [*(llm_response.content.parts or []), feedback]
+        return llm_response
 
     def validate_tool_call(tool_name: str, raw_args: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         if tool_name not in allowed:
@@ -72,8 +84,6 @@ def make_player_guards(
             parsed = raw_args
         if not isinstance(parsed, dict):
             return _refuse(tool_name, "malformed_args", "tool arguments must be a JSON object"), None
-        if "_parse_error" in parsed:
-            return _refuse(tool_name, "malformed_json", f"malformed JSON arguments: {parsed['_parse_error']}"), None
         return None, parsed
 
     def before_tool_callback(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
@@ -102,9 +112,10 @@ def make_player_guards(
             return _refuse(tool_name, "parallel_action", f"wait for the result of {first_action} first")
 
         if tool_name == "send_message":
-            text = parsed.get("message") if "message" in parsed else parsed.get("text", "")
+            # mine-ai-mcp's send_message input is a strict object whose only field is `message`.
+            text = parsed.get("message")
             if not isinstance(text, str):
-                return _refuse(tool_name, "invalid_chat", "chat message must be a string")
+                return _refuse(tool_name, "invalid_chat", "put the chat text in the 'message' string argument")
             if text.startswith("/"):
                 return _refuse(tool_name, "chat_command", "server/chat commands starting with '/' are not allowed")
             if len(text) > MAX_CHAT_LEN:

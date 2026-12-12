@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, Callable
 
 from google.adk.models import BaseLlm, LlmRequest, LlmResponse
+from google.adk.models._malformed_function_calls import report_malformed_function_calls
 from google.genai import types
 from pydantic import Field, PrivateAttr
 
@@ -18,6 +19,7 @@ class FakeLlm(BaseLlm):
 
     model: str = "fake-llm"
     responses: list[LlmResponse] = Field(default_factory=list)
+    requests: list[LlmRequest] = Field(default_factory=list)
     _index: int = PrivateAttr(default=0)
 
     async def generate_content_async(
@@ -25,6 +27,7 @@ class FakeLlm(BaseLlm):
         llm_request: LlmRequest,
         stream: bool = False,
     ) -> AsyncGenerator[LlmResponse, None]:
+        self.requests.append(llm_request)
         if self._index < len(self.responses):
             resp = self.responses[self._index]
             self._index += 1
@@ -46,6 +49,12 @@ class FakeLlm(BaseLlm):
         )
 
     @staticmethod
+    def malformed_call_response(name: str) -> LlmResponse:
+        """The response LiteLlm builds when a tool call's arguments are not a JSON object (call dropped, error flagged)."""
+        empty = LlmResponse(content=types.Content(role="model", parts=[]))
+        return report_malformed_function_calls(empty, [name])
+
+    @staticmethod
     def parallel_tool_call_response(calls: list[tuple[str, dict[str, Any]]]) -> LlmResponse:
         parts = [types.Part(function_call=types.FunctionCall(name=n, args=a)) for n, a in calls]
         return LlmResponse(content=types.Content(role="model", parts=parts))
@@ -61,7 +70,7 @@ def make_scripted_responses() -> list[LlmResponse]:
             ("navigate", {"rationale": "Walk to oak tree"}),
             ("collect_block", {"rationale": "Chop oak log"}),
         ]),
-        FakeLlm.tool_call_response("collect_block", {"_parse_error": "Expecting ',' delimiter", "_raw": "{bad json"}),
+        FakeLlm.malformed_call_response("collect_block"),
         FakeLlm.tool_call_response("unknown_tool", {"rationale": "Try nonexistent tool"}),
         FakeLlm.text_response("Turn complete."),
     ]
@@ -83,7 +92,6 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[C
         def _fn(
             rationale: str = "",
             message: str = "",
-            text: str = "",
             block: str = "",
             item: str = "",
             x: int | None = None,
@@ -110,9 +118,8 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[C
                 return {"ok": False, "error": "RESULT_NOT_RETRIEVED", "submission_id": shared["unretrieved"]}
 
             if tool_name == "send_message":
-                msg = message or text
-                shared["chat"].append({"player": role.bot, "text": msg})
-                return {"ok": True, "status": "settled", "sent": msg}
+                shared["chat"].append({"player": role.bot, "text": message})
+                return {"ok": True, "status": "settled", "sent": message}
 
             if tool_name in shared.get("pending_tools", ()):
                 shared["seq"] += 1

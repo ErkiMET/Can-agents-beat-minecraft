@@ -170,6 +170,11 @@ def test_chat_rules_command_length_and_rate_limit(tmp_path: Path):
     )
     assert long_res is not None and "error" in long_res
 
+    # Chat text outside `message` (the only field mine-ai-mcp accepts) is refused, not checked as empty.
+    for args in ({"text": "/op me", "rationale": "Wrong field"}, {"rationale": "No text"}):
+        res = guards.before_tool_callback(_tool("send_message"), args, _ctx())
+        assert res is not None and "message" in res["error"]
+
     # 3 valid messages within 10s succeed; 4th is refused.
     for i in range(3):
         guards.reset_response()

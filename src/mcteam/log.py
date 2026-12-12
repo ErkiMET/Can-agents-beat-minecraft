@@ -19,6 +19,8 @@ _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _AUTH_HEADER_RE = re.compile(
     r"""(?i)(['"]?)\bAuthorization\1\s*:\s*(?:(['"])[^'"]*\2|[^\s,;]+(?:\s+[^\s,;]+)?)"""
 )
+# Credential-like dict keys. `token` must end the key, so usage counts like `prompt_tokens` stay readable.
+_SECRET_KEY_RE = re.compile(r"(?i)(authorization|api[-_]?key|password|secret|(^|[-_])token)$")
 REDACTED = "[REDACTED]"
 
 
@@ -31,7 +33,7 @@ def redact_value(value: Any, secrets: tuple[str, ...]) -> Any:
         return _AUTH_HEADER_RE.sub(f"Authorization: {REDACTED}", value)
     if isinstance(value, dict):
         return {
-            k: REDACTED if str(k).lower() == "authorization" else redact_value(v, secrets)
+            k: REDACTED if _SECRET_KEY_RE.search(str(k)) else redact_value(v, secrets)
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
