@@ -27,7 +27,7 @@ WORLD_GEN_TIMEOUT_S = 600.0
 
 def offline_uuid(username: str) -> str:
     """Return Minecraft's offline-mode UUIDv3 string for `username`."""
-    digest = hashlib.md5(f"OfflinePlayer:{username}".encode("utf-8")).digest()
+    digest = hashlib.md5(f"OfflinePlayer:{username}".encode()).digest()
     return str(uuid.UUID(bytes=digest, version=3))
 
 
