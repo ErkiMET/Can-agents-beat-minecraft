@@ -34,7 +34,7 @@
 
 ## 2. Game runtime
 
-- [ ] 2.1 Add a `prepare-world` command that:
+- [x] 2.1 Add a `prepare-world` command that:
   - downloads the 1.21.4 server jar
   - writes `eula.txt` only if `ACCEPT_MINECRAFT_EULA=true` is set in `.env`, and otherwise stops with a link to the EULA
   - writes `server.properties`: seed 97996358, difficulty easy, online-mode false, `white-list=true`, `enforce-whitelist=true`, RCON enabled with a password from `.env`
