@@ -137,7 +137,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 - **Result (task 1.3, 2026-12-09):** Qwen filled a required `rationale` with a sensible sentence in 10 of 10 calls (threshold 9).
 
 ### 6. Shared team notes are our own function tool
-`team_note_save(text)` and `team_note_read(n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
+`team_note_save(text, rationale)` and `team_note_read(rationale, n)` are ADK function tools backed by an in-memory list that belongs to the run. The list is written to the run log and discarded at run end. Each run also starts every mine-ai-mcp host with a fresh `--data-root` under the run directory, so nothing persists inside mine-ai-mcp either.
 - **Why:** mine-ai-mcp notes are private to each bot and persistent, which matches neither "shared" nor "reset per run".
 
 ### 7. Admin: an in-process agent that whispers over RCON
