@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -13,18 +12,21 @@ from mcteam.roles import BOTS
 
 BOT_ROLES: dict[str, str] = {bot: role for role, bot in BOTS.items()}
 
+AdvancementKind = Literal["advancement", "challenge", "goal"]
+
 _LINE_RE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\] \[[^/\]]+/([A-Z]+)\]: (.*)$")
 _ADV_RE = re.compile(
     r"^([A-Za-z0-9_]+) has (made the advancement|completed the challenge|reached the goal) \[(.+)\]$"
 )
-_ADV_KINDS: dict[str, Literal["advancement", "challenge", "goal"]] = {
+_ADV_KINDS: dict[str, AdvancementKind] = {
     "made the advancement": "advancement",
     "completed the challenge": "challenge",
     "reached the goal": "goal",
 }
 _DEATH_RE = re.compile(
     r"^([A-Za-z0-9_]+) ("
-    r"was (?:slain|shot|blown up|killed|fireballed|pummeled|impaled|squashed|squished|struck|stung|frozen|pricked|poked|obliterated|roasted|withered|speared|blown away|burned|burnt|electrocuted)(?:\b.*)?|"
+    r"was (?:slain|shot|blown up|killed|fireballed|pummeled|impaled|squashed|squished|struck|stung|frozen|pricked|poked|obliterated|roasted|withered|speared|blown away|burned|burnt|electrocuted|doomed to fall|skewered|smashed)(?:\b.*)?|"
+    r"blew up(?:\b.*)?|"
     r"fell (?:\b.*)|"
     r"hit the ground too hard(?:\b.*)?|"
     r"drowned(?:\b.*)?|"
@@ -46,27 +48,66 @@ _DEATH_RE = re.compile(
 )
 
 _CHAT_RE = re.compile(r"^(?:\[Not Secure\] )?<([A-Za-z0-9_]+)> (.*)$")
-_JOIN_RE = re.compile(r"^([A-Za-z0-9_]+) joined the game$")
 _LEAVE_RE = re.compile(r"^([A-Za-z0-9_]+) left the game$")
 _KICK_RE = re.compile(r"^([A-Za-z0-9_]+) lost connection: (.+)$")
 
-EventType = Literal["advancement", "death", "chat", "join", "leave", "kick"]
+
+@dataclass(frozen=True)
+class AdvancementEvent:
+    """Advancement, challenge, or goal event parsed from latest.log."""
+
+    timestamp: str
+    raw: str
+    player: str
+    advancement: str
+    kind: AdvancementKind
+    type: Literal["advancement"] = "advancement"
 
 
 @dataclass(frozen=True)
-class ServerEvent:
-    """Structured event parsed from a Minecraft latest.log line."""
+class DeathEvent:
+    """Player death event with cause parsed from latest.log."""
 
-    type: EventType
     timestamp: str
     raw: str
-    player: str | None = None
-    advancement: str | None = None
-    kind: str | None = None
-    cause: str | None = None
-    sender: str | None = None
-    text: str | None = None
-    reason: str | None = None
+    player: str
+    cause: str
+    type: Literal["death"] = "death"
+
+
+@dataclass(frozen=True)
+class ChatEvent:
+    """Public chat event parsed from latest.log."""
+
+    timestamp: str
+    raw: str
+    sender: str
+    text: str
+    type: Literal["chat"] = "chat"
+
+
+@dataclass(frozen=True)
+class LeaveEvent:
+    """Player leave event parsed from latest.log."""
+
+    timestamp: str
+    raw: str
+    player: str
+    type: Literal["leave"] = "leave"
+
+
+@dataclass(frozen=True)
+class KickEvent:
+    """Player disconnect/kick event with reason parsed from latest.log."""
+
+    timestamp: str
+    raw: str
+    player: str
+    reason: str
+    type: Literal["kick"] = "kick"
+
+
+ServerEvent = AdvancementEvent | DeathEvent | ChatEvent | LeaveEvent | KickEvent
 
 
 def parse_log_line(line: str) -> ServerEvent | None:
@@ -82,8 +123,7 @@ def parse_log_line(line: str) -> ServerEvent | None:
     adv = _ADV_RE.match(body)
     if adv:
         player, phrase, title = adv.groups()
-        return ServerEvent(
-            type="advancement",
+        return AdvancementEvent(
             timestamp=timestamp,
             raw=stripped,
             player=player,
@@ -94,8 +134,7 @@ def parse_log_line(line: str) -> ServerEvent | None:
     death = _DEATH_RE.match(body)
     if death:
         player, cause = death.groups()
-        return ServerEvent(
-            type="death",
+        return DeathEvent(
             timestamp=timestamp,
             raw=stripped,
             player=player,
@@ -105,17 +144,14 @@ def parse_log_line(line: str) -> ServerEvent | None:
     chat = _CHAT_RE.match(body)
     if chat:
         sender, text = chat.groups()
-        return ServerEvent(type="chat", timestamp=timestamp, raw=stripped, sender=sender, text=text)
-
-    if m_join := _JOIN_RE.match(body):
-        return ServerEvent(type="join", timestamp=timestamp, raw=stripped, player=m_join.group(1))
+        return ChatEvent(timestamp=timestamp, raw=stripped, sender=sender, text=text)
 
     if m_leave := _LEAVE_RE.match(body):
-        return ServerEvent(type="leave", timestamp=timestamp, raw=stripped, player=m_leave.group(1))
+        return LeaveEvent(timestamp=timestamp, raw=stripped, player=m_leave.group(1))
 
     if m_kick := _KICK_RE.match(body):
-        return ServerEvent(
-            type="kick", timestamp=timestamp, raw=stripped, player=m_kick.group(1), reason=m_kick.group(2)
+        return KickEvent(
+            timestamp=timestamp, raw=stripped, player=m_kick.group(1), reason=m_kick.group(2)
         )
 
     return None
@@ -130,7 +166,6 @@ class ServerLogWatcher:
         # shortcut: keeps all parsed run events in memory for per-consumer cursors; compact when min cursor advances if runs exceed ~100k events
         self._events: list[ServerEvent] = []
         self._cursors: dict[str, int] = {}
-        self._pending_chat: deque[ServerEvent] = deque()
 
     def poll(self) -> list[ServerEvent]:
         """Read any new complete lines since last poll and return parsed events."""
@@ -154,8 +189,6 @@ class ServerLogWatcher:
             if event is not None:
                 events.append(event)
                 self._events.append(event)
-                if event.type == "chat":
-                    self._pending_chat.append(event)
         return events
 
     def poll_for(self, consumer: str) -> list[ServerEvent]:
@@ -166,30 +199,22 @@ class ServerLogWatcher:
         self._cursors[consumer] = len(self._events)
         return unread
 
-    def drain_chat(self) -> list[ServerEvent]:
-        """Return and clear unread chat events collected by poll()."""
-        items = list(self._pending_chat)
-        self._pending_chat.clear()
-        return items
-
 
 def read_team_chat(
     watcher: ServerLogWatcher,
-    logger: RunLogger | None = None,
+    logger: RunLogger,
     limit: int = 50,
 ) -> list[str]:
     """Poll watcher and return up to `limit` team chat lines as `<Bot (Role)> text`."""
-    watcher.poll()
     kept: list[str] = []
-    for event in watcher.drain_chat():
-        sender = event.sender or ""
-        text = event.text or ""
-        role = BOT_ROLES.get(sender)
-        if role is None:
-            if logger is not None:
-                logger.log("chat", sender=sender, text=text, filtered=True)
+    for event in watcher.poll_for("team_chat"):
+        if not isinstance(event, ChatEvent):
             continue
-        kept.append(f"<{sender} ({role})> {text}")
+        role = BOT_ROLES.get(event.sender)
+        if role is None:
+            logger.log("chat", sender=event.sender, text=event.text, filtered=True)
+            continue
+        kept.append(f"<{event.sender} ({role})> {event.text}")
     if limit <= 0:
         return []
     return kept[-limit:]
