@@ -1,5 +1,6 @@
 """Tests for ladder tracking from server-side evidence (task 5.4, design decision 9)."""
 
+import asyncio
 import json
 
 from mcteam.ladder import LADDER_STEPS, LadderTracker
@@ -131,8 +132,8 @@ def test_chat_claim_without_evidence_does_not_mark_step() -> None:
     assert 9 not in tracker.reached
     assert tracker.highest_step == 0
     assert len(tracker.unverified_claims) == 1
-    assert tracker.unverified_claims[0]["player"] == "Vihreakuula"
-    assert tracker.unverified_claims[0]["step"] == 9
+    assert tracker.unverified_claims[0].player == "Vihreakuula"
+    assert tracker.unverified_claims[0].step == 9
 
 
 def test_poll_crystals_runs_rcon_command_and_updates_step_12() -> None:
@@ -152,3 +153,96 @@ def test_poll_crystals_runs_rcon_command_and_updates_step_12() -> None:
     assert tracker.poll_crystals(fake_rcon, elapsed_s=720.0) == 0
     assert 12 in tracker.reached
     assert commands == [CRYSTAL_RCON_COMMAND, CRYSTAL_RCON_COMMAND]
+
+
+def test_polling_interval_defaults_and_overrides() -> None:
+    default_tracker = LadderTracker()
+    assert default_tracker.stats_poll_interval_s == 30.0
+    assert default_tracker.crystal_poll_interval_s == 10.0
+
+    custom_tracker = LadderTracker(stats_poll_interval_s=15.0, crystal_poll_interval_s=5.0)
+    assert custom_tracker.stats_poll_interval_s == 15.0
+    assert custom_tracker.crystal_poll_interval_s == 5.0
+
+
+def test_poll_crystals_skips_rcon_when_no_bot_in_end() -> None:
+    tracker = LadderTracker()
+    tracker.process_position("Gunther", "the_nether", x=0.0, z=0.0, elapsed_s=100.0)
+    commands: list[str] = []
+
+    result = tracker.poll_crystals(lambda cmd: commands.append(cmd) or "Test passed, count: 10", elapsed_s=110.0)
+    assert result is None
+    assert commands == []
+
+
+def test_async_pollers_run_and_stop_cleanly(tmp_path) -> None:
+    world_dir = tmp_path / "world"
+    (world_dir / "stats").mkdir(parents=True)
+    tracker = LadderTracker(stats_poll_interval_s=0.01, crystal_poll_interval_s=0.01)
+    tracker.process_position("Gunther", "the_end", x=0.0, z=0.0, elapsed_s=1.0)
+
+    save_calls = 0
+    crystal_calls = 0
+
+    def fake_save() -> None:
+        nonlocal save_calls
+        save_calls += 1
+
+    def fake_rcon(_cmd: str) -> str:
+        nonlocal crystal_calls
+        crystal_calls += 1
+        return "Test passed, count: 2"
+
+    async def run_both() -> None:
+        stop_event = asyncio.Event()
+        stats_task = asyncio.create_task(tracker.run_stats_poller(world_dir, fake_save, stop_event))
+        crystal_task = asyncio.create_task(tracker.run_crystal_poller(fake_rcon, stop_event))
+        await asyncio.sleep(0.035)
+        stop_event.set()
+        await asyncio.gather(stats_task, crystal_task)
+
+    asyncio.run(run_both())
+    assert save_calls >= 2
+    assert crystal_calls >= 2
+
+
+def test_process_chat_ignores_non_claim_coordination_chat() -> None:
+    tracker = LadderTracker()
+    for msg in (
+        "Can you craft a bucket?",
+        "Looking for a fortress",
+        "Need ender pearls",
+        "I'm going to craft eyes of ender",
+    ):
+        tracker.process_chat("Gunther", msg, elapsed_s=10.0)
+    assert tracker.unverified_claims == []
+
+
+def test_process_chat_records_multiple_claims_in_one_message() -> None:
+    tracker = LadderTracker()
+    tracker.process_chat("Vihreakuula", "We found the stronghold and entered the End!", elapsed_s=250.0)
+    assert tracker.reached == {}
+    assert [claim.step for claim in tracker.unverified_claims] == [10, 11]
+
+
+def test_process_chat_records_claim_followed_by_question() -> None:
+    tracker = LadderTracker()
+    tracker.process_chat("Vihreakuula", "I crafted eyes of ender! Ready?", elapsed_s=260.0)
+    assert 9 not in tracker.reached
+    assert [claim.step for claim in tracker.unverified_claims] == [9]
+
+
+def test_poll_stats_skips_malformed_json_file(tmp_path) -> None:
+    world_dir = tmp_path / "world"
+    stats_dir = world_dir / "stats"
+    stats_dir.mkdir(parents=True)
+    (stats_dir / f"{offline_uuid('Gunther')}.json").write_text("{truncated", encoding="utf-8")
+    (stats_dir / f"{offline_uuid('WillSmith')}.json").write_text(
+        json.dumps({"stats": {"minecraft:crafted": {"minecraft:bucket": 1}}}),
+        encoding="utf-8",
+    )
+
+    tracker = LadderTracker()
+    tracker.poll_stats(world_dir, elapsed_s=120.0)
+    assert 3 in tracker.reached
+    assert tracker.reached[3].player == "WillSmith"

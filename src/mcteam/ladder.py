@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -31,7 +32,7 @@ LADDER_STEPS: tuple[LadderStep, ...] = (
     LadderStep(2, "iron tools", "advancement:Isn't It Iron Pick", "stats:crafted:iron_tool"),
     LadderStep(3, "bucket", "stats:crafted:minecraft:bucket", "inventory:minecraft:bucket"),
     LadderStep(4, "flint and steel", "stats:crafted:minecraft:flint_and_steel", "inventory:minecraft:flint_and_steel"),
-    LadderStep(5, "nether portal", "advancement:We Need to Go Deeper", "position:nether"),
+    LadderStep(5, "nether portal", "advancement:We Need to Go Deeper", "position:the_nether"),
     LadderStep(6, "nether fortress", "advancement:A Terrible Fortress", None),
     LadderStep(7, "blaze rods", "advancement:Into Fire", "stats:picked_up:minecraft:blaze_rod"),
     LadderStep(8, "ender pearls", "stats:picked_up:minecraft:ender_pearl", "inventory:minecraft:ender_pearl"),
@@ -103,6 +104,14 @@ _CLAIM_KEYWORDS: tuple[tuple[str, int], ...] = (
     ("ender dragon", 13),
 )
 
+STATS_POLL_INTERVAL_S = 30.0
+CRYSTAL_POLL_INTERVAL_S = 10.0
+
+_CLAIM_CUE_RE = re.compile(
+    r"\b(?:crafted|made|got|found|entered|reached|killed|defeated|destroyed|broke|built|lit|opened|mined|smelted|collected|picked up|beat|slain)\b"
+    r"|\b(?:i|we)\s+have\b|\b(?:i've|we've)\b"
+)
+
 CRYSTAL_RCON_COMMAND = "execute in minecraft:the_end if entity @e[type=minecraft:end_crystal]"
 _CRYSTAL_COUNT_RE = re.compile(r"count:\s*(\d+)")
 
@@ -139,6 +148,33 @@ class StepRecord:
     source: str
 
 
+@dataclass(frozen=True)
+class UnverifiedClaim:
+    """Chat claim of ladder progress lacking server-side evidence."""
+
+    player: str
+    step: int
+    name: str
+    text: str
+    elapsed_s: float
+
+
+@dataclass(frozen=True)
+class _BotPosition:
+    dimension: str
+    x: float
+    z: float
+
+
+async def _poll_loop(fn: Callable[[], Any], interval_s: float, stop_event: asyncio.Event) -> None:
+    while not stop_event.is_set():
+        fn()
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+        except TimeoutError:
+            pass
+
+
 class LadderTracker:
     """Tracks the 13-step progress ladder from verifiable server-side evidence."""
 
@@ -147,21 +183,29 @@ class LadderTracker:
         bots: Iterable[str] | None = None,
         logger: RunLogger | None = None,
         elapsed_fn: Callable[[], float] | None = None,
+        stats_poll_interval_s: float = STATS_POLL_INTERVAL_S,
+        crystal_poll_interval_s: float = CRYSTAL_POLL_INTERVAL_S,
     ) -> None:
         self.bots: frozenset[str] = frozenset(BOTS.values() if bots is None else bots)
         self.logger = logger
         self._start = time.monotonic()
         self._elapsed_fn = elapsed_fn or (lambda: round(time.monotonic() - self._start, 3))
+        self.stats_poll_interval_s = stats_poll_interval_s
+        self.crystal_poll_interval_s = crystal_poll_interval_s
         self.reached: dict[int, StepRecord] = {}
         self.dragon_beaten: bool = False
         self.crystal_counts: list[int] = []
-        self.unverified_claims: list[dict[str, Any]] = []
+        self.unverified_claims: list[UnverifiedClaim] = []
         self._saw_crystals: bool = False
-        self._positions: dict[str, tuple[str, float, float]] = {}
+        self._positions: dict[str, _BotPosition] = {}
 
     @property
     def highest_step(self) -> int:
         return max(self.reached, default=0)
+
+    @property
+    def has_bot_in_end(self) -> bool:
+        return any(pos.dimension == "the_end" for pos in self._positions.values())
 
     def _mark(self, step_num: int, player: str | None, source: str, elapsed_s: float | None = None) -> bool:
         if step_num in self.reached:
@@ -218,8 +262,12 @@ class LadderTracker:
             stat_path = stats_dir / f"{offline_uuid(bot)}.json"
             if not stat_path.exists():
                 continue
-            data = json.loads(stat_path.read_text(encoding="utf-8"))
-            self.process_stats(bot, data, elapsed_s=elapsed_s)
+            try:
+                data = json.loads(stat_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, Mapping):
+                self.process_stats(bot, data, elapsed_s=elapsed_s)
 
     def process_position(
         self,
@@ -233,7 +281,7 @@ class LadderTracker:
         if player not in self.bots:
             return
         dim = _normalize_dimension(dimension)
-        self._positions[player] = (dim, x, z)
+        self._positions[player] = _BotPosition(dim, x, z)
         if dim == "the_nether":
             self._mark(5, player, "position:the_nether", elapsed_s)
         elif dim == "the_end":
@@ -248,17 +296,44 @@ class LadderTracker:
             self._saw_crystals = True
             return
         if count == 0 and self._saw_crystals:
-            for bot, (dim, x, z) in self._positions.items():
-                if dim == "the_end" and math.hypot(x, z) <= 64.0:
+            for bot, pos in self._positions.items():
+                if pos.dimension == "the_end" and math.hypot(pos.x, pos.z) <= 64.0:
                     self._mark(12, bot, "rcon:end_crystals==0", elapsed_s)
                     return
 
     def poll_crystals(self, rcon_fn: Callable[[str], str], elapsed_s: float | None = None) -> int | None:
-        """Query RCON for remaining End crystals and feed the parsed count to `process_crystal_count`."""
+        """Query RCON for remaining End crystals while a bot is in the End."""
+        if not self.has_bot_in_end:
+            return None
         count = parse_crystal_count(rcon_fn(CRYSTAL_RCON_COMMAND))
         if count is not None:
             self.process_crystal_count(count, elapsed_s=elapsed_s)
         return count
+
+    async def run_stats_poller(
+        self,
+        world_dir: Path | str,
+        rcon_save: Callable[[], Any] | None,
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Poll `world/stats/<uuid>.json` every `stats_poll_interval_s` until stopped."""
+        await _poll_loop(
+            lambda: self.poll_stats(world_dir, rcon_save=rcon_save),
+            self.stats_poll_interval_s,
+            stop_event,
+        )
+
+    async def run_crystal_poller(
+        self,
+        rcon_fn: Callable[[str], str],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Poll End crystal count every `crystal_poll_interval_s` until stopped."""
+        await _poll_loop(
+            lambda: self.poll_crystals(rcon_fn),
+            self.crystal_poll_interval_s,
+            stop_event,
+        )
 
     def process_inventory(
         self,
@@ -285,11 +360,24 @@ class LadderTracker:
         """Never mark steps from agent chat; record unverified claims for the summary."""
         if player not in self.bots:
             return
-        lowered = text.lower()
-        for phrase, step_num in _CLAIM_KEYWORDS:
-            if phrase in lowered and step_num not in self.reached:
-                elapsed = self._elapsed_fn() if elapsed_s is None else elapsed_s
-                self.unverified_claims.append(
-                    {"player": player, "step": step_num, "name": _STEP_BY_NUMBER[step_num].name, "text": text, "elapsed_s": elapsed}
-                )
-                return
+        seen_steps: set[int] = set()
+        for sentence in re.findall(r"[^.!?]+[.!?]?", text):
+            stripped = sentence.strip()
+            if not stripped or stripped.endswith("?"):
+                continue
+            lowered = stripped.lower()
+            if _CLAIM_CUE_RE.search(lowered) is None:
+                continue
+            for phrase, step_num in _CLAIM_KEYWORDS:
+                if phrase in lowered and step_num not in self.reached and step_num not in seen_steps:
+                    seen_steps.add(step_num)
+                    elapsed = self._elapsed_fn() if elapsed_s is None else elapsed_s
+                    self.unverified_claims.append(
+                        UnverifiedClaim(
+                            player=player,
+                            step=step_num,
+                            name=_STEP_BY_NUMBER[step_num].name,
+                            text=text,
+                            elapsed_s=elapsed,
+                        )
+                    )
