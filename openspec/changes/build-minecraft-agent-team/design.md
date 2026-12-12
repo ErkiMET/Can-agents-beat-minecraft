@@ -336,6 +336,7 @@ Graders probably have neither VPN access nor a Minecraft server, and "runs witho
   - malformed JSON
 - **The dry-run command:** `uv run python -m mcteam run --dry-run --minutes 1` runs all 7 agents against these fakes, with no server, Bun or Lehmus. It writes a normal `run.jsonl` and summary.
 - `pytest` covers the guards, the filter, the validator, SIM grading, the ladder mapping and redaction, all offline.
+- `ruff` (linter) and `ty` (type checker and language server) are included in the `dev` dependency group and run offline via `uv run ruff check` and `uv run ty check`.
 - README explains both commands first, before the full setup.
 
 ## Priorities
