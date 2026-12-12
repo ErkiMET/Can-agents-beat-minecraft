@@ -34,7 +34,7 @@
 
 ## 2. Game runtime
 
-- [ ] 2.1 Add a `prepare-world` command that:
+- [x] 2.1 Add a `prepare-world` command that:
   - downloads the 1.21.4 server jar
   - writes `eula.txt` only if `ACCEPT_MINECRAFT_EULA=true` is set in `.env`, and otherwise stops with a link to the EULA
   - writes `server.properties`: seed 97996358, difficulty easy, online-mode false, `white-list=true`, `enforce-whitelist=true`, RCON enabled with a password from `.env`
@@ -44,8 +44,8 @@
 
   Verify that the archive exists, that the server log shows the seed, and that the clone's `HEAD` matches the pin.
 - [x] 2.2 Implement world reset (restore the pristine archive into the server directory), and verify with a test that a modified world directory is replaced by the archive contents
-- [ ] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
-- [ ] 2.4 Implement the mine-ai-mcp host manager:
+- [x] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
+- [x] 2.4 Implement the mine-ai-mcp host manager:
   - checks that the clone is at the pinned commit, and refuses otherwise
   - starts N hosts from the clone with `--listen-port` 25575+ and `--username`
   - gives each run a fresh `--data-root`, with persistent bot data (never `--bot-data-persistence temporary`)
