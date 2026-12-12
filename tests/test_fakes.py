@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from google.adk.agents import Agent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
@@ -122,7 +123,7 @@ def test_scripted_responses_include_malformed_json_and_unknown_tool_handled_safe
     assert len(scripted) >= 7  # valid, empty, over-long, parallel, malformed JSON, unknown tool, plain text
 
     # Unknown tools are refused by the guard; a malformed call arrives as LiteLlm's flagged response.
-    malformed = [r for r in scripted if r.error_code == types.FinishReason.MALFORMED_FUNCTION_CALL]
+    malformed = [r for r in scripted if r.error_message and "not a valid JSON object" in r.error_message]
     assert len(malformed) == 1
     for resp in scripted:
         for part in (resp.content.parts or []) if resp.content else []:
@@ -203,48 +204,18 @@ def test_in_memory_runner_routes_unknown_tool_to_error_and_recovers(tmp_path: Pa
     )
 
 
-def test_in_memory_runner_turns_malformed_call_into_refusal_the_model_sees(tmp_path: Path):
-    role = _gatherer()
-    logger = RunLogger(tmp_path / "run.jsonl")
-    guards = make_player_guards(role, logger)
-    llm = FakeLlm(responses=[
-        FakeLlm.malformed_call_response("collect_block"),
-        FakeLlm.text_response("recovered"),
-    ])
-    agent = Agent(
-        name=role.bot,
-        model=llm,
-        instruction=role.instructions,
-        tools=make_fake_toolset(role),
-        before_tool_callback=guards.before_tool_callback,
-        after_model_callback=guards.after_model_callback,
-        on_tool_error_callback=guards.on_tool_error_callback,
+@pytest.mark.parametrize("cut_off", [False, True], ids=["malformed", "cut_off_at_max_tokens"])
+def test_in_memory_runner_refuses_malformed_call_and_model_retries_in_same_turn(tmp_path: Path, cut_off: bool):
+    reply, records = _run_fake_turn(
+        tmp_path,
+        [
+            FakeLlm.malformed_call_response("collect_block", cut_off=cut_off),
+            FakeLlm.tool_call_response("collect_block", {"rationale": "Retry with valid JSON"}),
+            FakeLlm.text_response("recovered"),
+        ],
     )
-
-    async def _run() -> list[str]:
-        runner = InMemoryRunner(agent=agent, app_name="test")
-        sess = await runner.session_service.create_session(app_name="test", user_id=role.bot)
-        replies = []
-        for _ in range(2):  # two player turns in one session
-            parts: list[str] = []
-            async for ev in runner.run_async(
-                user_id=role.bot,
-                session_id=sess.id,
-                new_message=types.Content(role="user", parts=[types.Part(text="go")]),
-            ):
-                if ev.is_final_response() and ev.content and ev.content.parts:
-                    parts.extend(p.text or "" for p in ev.content.parts)
-            replies.append("".join(parts))
-        return replies
-
-    replies = asyncio.run(_run())
-    logger.close()
-    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
-
-    assert "Tool call discarded" in replies[0] and replies[1] == "recovered"
+    assert reply == "recovered"
     refusals = [r for r in records if r["type"] == "refusal"]
     assert [(r["tool"], r["reason"]) for r in refusals] == [("collect_block", "malformed_json")]
-    second_request_text = " ".join(
-        p.text or "" for c in llm.requests[1].contents for p in (c.parts or [])
-    )
-    assert "Tool call discarded" in second_request_text
+    intents = [r for r in records if r["type"] == "intent"]
+    assert [(r["tool"], r["rationale"]) for r in intents] == [("collect_block", "Retry with valid JSON")]

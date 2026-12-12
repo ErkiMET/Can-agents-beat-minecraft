@@ -19,7 +19,6 @@ class FakeLlm(BaseLlm):
 
     model: str = "fake-llm"
     responses: list[LlmResponse] = Field(default_factory=list)
-    requests: list[LlmRequest] = Field(default_factory=list)
     _index: int = PrivateAttr(default=0)
 
     async def generate_content_async(
@@ -27,7 +26,6 @@ class FakeLlm(BaseLlm):
         llm_request: LlmRequest,
         stream: bool = False,
     ) -> AsyncGenerator[LlmResponse, None]:
-        self.requests.append(llm_request)
         if self._index < len(self.responses):
             resp = self.responses[self._index]
             self._index += 1
@@ -49,9 +47,13 @@ class FakeLlm(BaseLlm):
         )
 
     @staticmethod
-    def malformed_call_response(name: str) -> LlmResponse:
-        """The response LiteLlm builds when a tool call's arguments are not a JSON object (call dropped, error flagged)."""
-        empty = LlmResponse(content=types.Content(role="model", parts=[]))
+    def malformed_call_response(name: str, cut_off: bool = False) -> LlmResponse:
+        """What LiteLlm returns when a call's arguments are not a JSON object: the call dropped, the error flagged.
+
+        cut_off=True is the same failure when the model hit its output limit mid-call (finish reason MAX_TOKENS).
+        """
+        reason = types.FinishReason.MAX_TOKENS if cut_off else None
+        empty = LlmResponse(content=types.Content(role="model", parts=[]), finish_reason=reason)
         return report_malformed_function_calls(empty, [name])
 
     @staticmethod

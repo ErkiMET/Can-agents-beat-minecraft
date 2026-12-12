@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from google.adk.models import LlmResponse
 from google.genai import types
 
 from mcteam.log import RunLogger
@@ -20,6 +21,9 @@ INFO_TOOLS = frozenset({
 })
 MAX_RATIONALE_LEN = 200
 MAX_CHAT_LEN = 200
+# Marks a call LiteLlm dropped for non-JSON arguments; set only by after_model_callback.
+MALFORMED_ARGS_KEY = "_malformed_json_args"
+MALFORMED_ARGS_TEXT = "not a valid JSON object"
 
 
 @dataclass
@@ -27,7 +31,7 @@ class PlayerGuards:
     """Bundle of ADK callbacks and helpers enforcing player rules for one role."""
 
     before_tool_callback: Callable[[Any, Any, Any], dict[str, Any] | None]
-    after_model_callback: Callable[[Any, Any], Any]
+    after_model_callback: Callable[[Any, Any], LlmResponse | None]
     on_tool_error_callback: Callable[[Any, Any, Any, Exception], dict[str, Any]]
     reset_response: Callable[[], None]
     validate_tool_call: Callable[[str, Any], tuple[dict[str, Any] | None, dict[str, Any] | None]]
@@ -54,18 +58,22 @@ def make_player_guards(
         nonlocal first_action
         first_action = None
 
-    def after_model_callback(callback_context: Any, llm_response: Any) -> Any:
+    def after_model_callback(callback_context: Any, llm_response: Any) -> LlmResponse | None:
         reset_response()
-        # ADK's LiteLlm drops calls whose arguments are not a JSON object and only flags the response,
-        # so before_tool_callback never sees them; turn the flag into a refusal the model can read.
-        if getattr(llm_response, "error_code", None) != types.FinishReason.MALFORMED_FUNCTION_CALL:
+        # LiteLlm drops calls whose arguments are not a JSON object and only reports them in error_message
+        # (error_code is MALFORMED_FUNCTION_CALL, or MAX_TOKENS when the model was cut off mid-call).
+        # Put each one back as a marked call so before_tool_callback refuses it with an error result
+        # and the model can retry within the same turn.
+        detail = getattr(llm_response, "error_message", None) or ""
+        if MALFORMED_ARGS_TEXT not in detail:
             return None
-        detail = llm_response.error_message or "tool call arguments were not a valid JSON object"
-        _refuse(detail.rsplit(": ", 1)[-1], "malformed_json", detail)
-        feedback = types.Part(text=f"[guard] Tool call discarded: {detail}. Call it again with a JSON object.")
-        if llm_response.content is None:
-            llm_response.content = types.Content(role="model", parts=[])
-        llm_response.content.parts = [*(llm_response.content.parts or []), feedback]
+        # shortcut: tool names exist only in ADK's message wording; google-adk is pinned to ~=2.16 for this.
+        names = detail.rsplit(": ", 1)[-1].split(", ")
+        parts = list(llm_response.content.parts or []) if llm_response.content else []
+        parts += [types.Part(function_call=types.FunctionCall(name=n, args={MALFORMED_ARGS_KEY: True})) for n in names]
+        llm_response.content = types.Content(role="model", parts=parts)
+        llm_response.error_code = None
+        llm_response.error_message = None
         return llm_response
 
     def validate_tool_call(tool_name: str, raw_args: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -84,6 +92,12 @@ def make_player_guards(
             parsed = raw_args
         if not isinstance(parsed, dict):
             return _refuse(tool_name, "malformed_args", "tool arguments must be a JSON object"), None
+        if parsed.get(MALFORMED_ARGS_KEY) is True:
+            return _refuse(
+                tool_name,
+                "malformed_json",
+                f"arguments for {tool_name} were {MALFORMED_ARGS_TEXT}; call it again with a JSON object",
+            ), None
         return None, parsed
 
     def before_tool_callback(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
