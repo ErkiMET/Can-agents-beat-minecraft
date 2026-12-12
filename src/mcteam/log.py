@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 import threading
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Self
 
 RECORD_TYPES = frozenset({
     "run_start", "intent", "tool_call", "tool_result", "refusal",
@@ -58,7 +59,7 @@ class RunLogger:
         if record_type not in RECORD_TYPES:
             raise ValueError(f"unknown record type: {record_type!r}")
         record = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "type": record_type,
             **redact_value(fields, self._secrets),
         }
@@ -73,7 +74,7 @@ class RunLogger:
             if not self._file.closed:
                 self._file.close()
 
-    def __enter__(self) -> RunLogger:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

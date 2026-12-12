@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable
+from collections.abc import Callable
 
 from mcteam.log import RunLogger
 
@@ -32,7 +32,7 @@ def make_note_tools(
     notes: TeamNotes,
     player: str,
     logger: RunLogger | None = None,
-) -> tuple[Callable[[str, str], dict], Callable[..., dict]]:
+) -> tuple[Callable[..., dict], Callable[..., dict]]:
     """Return ADK-compatible (team_note_save, team_note_read) bound to a run's TeamNotes."""
 
     def team_note_save(text: str, rationale: str) -> dict:

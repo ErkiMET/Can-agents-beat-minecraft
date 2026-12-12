@@ -9,7 +9,12 @@ from google.adk.agents import Agent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 
-from mcteam.fakes import FakeLlm, make_fake_read_recent_events, make_fake_toolset, make_scripted_responses
+from mcteam.fakes import (
+    FakeLlm,
+    make_fake_read_recent_events,
+    make_fake_toolset,
+    make_scripted_responses,
+)
 from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
 from mcteam.roles import Role

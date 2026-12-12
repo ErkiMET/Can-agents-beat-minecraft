@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from typing import Any, Callable
+from collections.abc import AsyncGenerator, Callable
+from types import FunctionType
+from typing import Any
 
 from google.adk.models import BaseLlm, LlmRequest, LlmResponse
 from google.adk.models._malformed_function_calls import report_malformed_function_calls
@@ -78,7 +79,7 @@ def make_scripted_responses() -> list[LlmResponse]:
     ]
 
 
-def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[Callable[..., dict[str, Any]]]:
+def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[FunctionType]:
     """Return Python function tools matching the real mine-ai-mcp tool names in role.tools."""
     shared = state if state is not None else {}
     shared.setdefault("position", {"x": 0, "y": 64, "z": 0})
@@ -90,7 +91,7 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[C
     shared.setdefault("unretrieved", None)
     shared.setdefault("seq", 0)
 
-    def _make_tool(tool_name: str) -> Callable[..., dict[str, Any]]:
+    def _make_tool(tool_name: str) -> FunctionType:
         def _fn(
             rationale: str = "",
             message: str = "",
