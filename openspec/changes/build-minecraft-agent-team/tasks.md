@@ -66,8 +66,8 @@
   - every role has the common tools, the portal entry tools and the end-game tools
   - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server`, not a special-power name, not a Minecraft entity, block or item name)
 - [ ] 3.2 Build player agent creation (`LlmAgent` + `McpToolset` with `tool_filter` + LiteLLM model), and verify that a player started against a live host lists only its role's tools
-- [ ] 3.3 Implement the role guard `before_tool_callback`. It refuses out-of-role tools, chat starting with `/`, chat over 200 characters, and chat over the per-player rate limit. Verify with unit tests on all four refusal paths using a fake tool context.
-- [ ] 3.4 Implement the rationale checks in the `before_tool_callback` (design decision 5):
+- [x] 3.3 Implement the role guard `before_tool_callback`. It refuses out-of-role tools, chat starting with `/`, chat over 200 characters, and chat over the per-player rate limit. Verify with unit tests on all four refusal paths using a fake tool context.
+- [x] 3.4 Implement the rationale checks in the `before_tool_callback` (design decision 5):
   - trim the rationale and join line breaks into one line
   - refuse an empty rationale
   - refuse a rationale over 200 characters, never truncating
@@ -76,7 +76,7 @@
 
   Verify with unit tests that an empty rationale is refused, that an over-long rationale is refused, that the second game action in one response is refused, and that an intent is never sent to chat.
 - [ ] 3.5 Implement the async action wrapper (automatic `submission_id`, bounded `wait_timeout_ms`, MCP HTTP timeout of 180 s, helpful `RESULT_NOT_RETRIEVED` message), and verify in-game that a long `collect_block` goes pending → `wait_for_action` → settled without errors
-- [ ] 3.6 Implement `team_note_save` and `team_note_read` as run-scoped function tools, and verify with a test that notes are shared between two players and empty in a new run
+- [x] 3.6 Implement `team_note_save` and `team_note_read` as run-scoped function tools, and verify with a test that notes are shared between two players and empty in a new run
 - [ ] 3.7 Implement the player loop. Each turn it:
   - calls `read_recent_events` once in JSON mode and calls `view_status`, both with a fixed orchestrator rationale
   - fills the admin's status cache
@@ -108,7 +108,7 @@
 
 ## 5. Run logging and verification
 
-- [ ] 5.1 Implement the JSONL run logger with record types from design decision 10 and the redaction filter, and verify with a test that a record containing the API key, the RCON password or an `Authorization` header is written redacted
+- [x] 5.1 Implement the JSONL run logger with record types from design decision 10 and the redaction filter, and verify with a test that a record containing the API key, the RCON password or an `Authorization` header is written redacted
 - [ ] 5.2 Wire intents (rationales), tool calls and results, refusals, chat and whispers from groups 3 and 4 into the logger, and verify that a short run's log links every action to its intent
 - [ ] 5.3 Implement the server log watcher (advancements, deaths with cause, chat), and verify with a test against a sample `latest.log` excerpt
 - [ ] 5.4 Implement ladder tracking per the evidence table in design decision 9:
@@ -199,7 +199,7 @@
   Also add the per-turn `max_llm_calls` cap. Verify with a test that a 300-turn fake session stays within the budget and keeps the role instructions and latest status.
 - [ ] 9.2 Add death notices, from the bot's event feed or the log watcher, to the dying player's next status line. Verify with a test that the next turn after a sample death mentions the death and cause.
 - [ ] 9.3 Implement the shared LLM concurrency semaphore and retry with exponential backoff for timeouts, 429 and 5xx, and the `llm_unavailable` end condition, and verify with a fake model that fails N times then succeeds, and with one that never succeeds
-- [ ] 9.4 Turn malformed tool-call arguments and unknown tool names into error results instead of exceptions, and verify with unit tests using `FakeLlm`
+- [x] 9.4 Turn malformed tool-call arguments and unknown tool names into error results instead of exceptions, and verify with unit tests using `FakeLlm`
 - [ ] 9.5 Implement the host and bot supervisor:
   - polls `/health` and detects kicks and leaves
   - pauses the player
@@ -209,7 +209,7 @@
   - writes `recovery` records
 
   Verify in-game that kicking one bot over RCON pauses only that player and that it resumes after reconnecting, and with a test that a session error triggers a toolset reconnect.
-- [ ] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
+- [ ] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` (plus `uv run ruff check` and `uv run ty check`) passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
 - [ ] 9.7 Put the offline test and dry-run commands at the top of README.md, and verify by following them on a clean checkout
 
 ## Workflow follow-up
