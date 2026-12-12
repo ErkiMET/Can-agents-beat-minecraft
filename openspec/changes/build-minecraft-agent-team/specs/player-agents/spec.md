@@ -104,7 +104,7 @@ Players SHALL coordinate with each other only through the in-game public chat, b
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove:
 - every public chat message whose sender is not one of the four player bots
-- every whisper whose sender is not the admin's sender (`Server` for RCON whispers)
+- every whisper whose sender is not the admin's sender (`Rcon` for RCON whispers)
 - every event the player's own bot sent
 
 This is enforced in code, not by instructions. Removed messages from other senders SHALL be recorded in the run log as filtered, with their sender.

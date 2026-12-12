@@ -87,7 +87,7 @@
 - [ ] 3.8 Implement the sender filter as a plain function over the loop's JSON events (design decision 13):
   - drop `direction: "outgoing"` events
   - keep chat only from the four player bots
-  - keep whispers only from `Server`, or from the admin bot's name if the fallback is in use
+  - keep whispers only from `Rcon`, or from the admin bot's name if the fallback is in use
   - label each kept line with the sender's role
   - log removed events as `filtered`
 
@@ -95,7 +95,7 @@
 
 ## 4. Admin supervisor
 
-- [ ] 4.1 Gate test for the whisper path. With one host and RCON working (after 1.4 and 2.3), send `msg <bot> test` over RCON. Verify that the bot's `read_recent_events` in JSON mode shows `channel: "whisper"` and `username: "Server"`, and record the result in design.md decision 7.
+- [x] 4.1 Gate test for the whisper path. With one host and RCON working (after 1.4 and 2.3), send `msg <bot> test` over RCON. Verify that the bot's `read_recent_events` in JSON mode shows `channel: "whisper"` and `username: "Rcon"`, and record the result in design.md decision 7.
   - **If it passes:** RCON is the whisper path.
   - **If it fails:** write the fallback Node.js Mineflayer bot instead. It uses the Mineflayer fork and `minecraft-data` references pinned in mine-ai-mcp's `package.json`, exposes `POST /whisper`, and joins in spectator mode set over RCON. Verify with curl that its whisper reaches a test player.
 - [x] 4.2 Implement `read_team_chat` from the server log watcher's chat lines (5.3), with the sender filter's chat rule. Verify with a test on a sample `latest.log` excerpt that team chat is returned and a human's line is filtered.
