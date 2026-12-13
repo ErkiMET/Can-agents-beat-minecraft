@@ -16,7 +16,7 @@ from mcteam.log import RunLogger
 
 T = TypeVar("T")
 _RETRYABLE_TOKENS = ("timeout", "timed out", "429", "rate limit")
-_5XX_RE = re.compile(r"\b5\d{2}\b")
+_5XX_RE = re.compile(r"\b(?:http|status|error|code)\s*[:=]?\s*5\d{2}\b")
 
 
 class LlmUnavailableError(RuntimeError):
@@ -49,8 +49,8 @@ def _is_retryable_error(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return True
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-    if isinstance(status, int) and (status == 429 or 500 <= status < 600):
-        return True
+    if isinstance(status, int):
+        return status == 429 or 500 <= status < 600
     msg = str(exc).lower()
     return any(tok in msg for tok in _RETRYABLE_TOKENS) or bool(_5XX_RE.search(msg))
 

@@ -231,14 +231,45 @@ def test_run_bounded_turn_stops_at_max_llm_calls_logs_recovery_and_continues(tmp
     assert recoveries[0]["max_llm_calls"] == 3
 
 
+def test_bounded_prompt_formats_real_view_status_situation_shape():
+    role = _gatherer()
+    cb = make_bounded_prompt_callback(
+        role=role,
+        status_fn=lambda: {
+            "situation": {
+                "dimension": "overworld",
+                "vitals": {"health": 18, "food": 16},
+                "position": {"x": 12, "y": 64, "z": -4},
+                "inventory": {
+                    "usedSlots": 1,
+                    "freeSlots": 35,
+                    "stacks": [{"name": "iron_pickaxe", "count": 1}],
+                },
+            }
+        },
+        notes_fn=list,
+        chat_fn=list,
+    )
+    req = LlmRequest(contents=[types.Content(role="user", parts=[types.Part(text="Turn 1")])])
+    cb(cast(Any, SimpleNamespace(invocation_id="inv-real")), req)
+    assert req.contents[0].parts is not None
+    header = req.contents[0].parts[0].text or ""
+    assert "health=18 food=16 dim=overworld pos=(12,64,-4) inv=[iron_pickaxex1]" in header
+
+
 def test_death_tracker_sources_dedup_empty_cause_and_per_turn_persistence():
     now = [100.0]
     tracker = DeathTracker(dedup_window_s=10.0, clock_fn=lambda: now[0])
 
-    # Bot event feed records death; log watcher duplicate within window is ignored.
-    assert tracker.record_from_event({"type": "death", "cause": "slain by Zombie"}) is True
+    # Real mine-ai-mcp player_death event records death; log watcher duplicate within window is ignored.
+    assert tracker.record_from_event({
+        "type": "player_death",
+        "observedAt": "2026-12-12T10:00:00Z",
+        "summary": "Gunther died at 0, 64, 0 in overworld: slain by Zombie.",
+        "payload": {"dimension": "overworld", "position": {"x": 0, "y": 64, "z": 0}, "cause": "slain by Zombie"},
+    }) is True
     assert tracker.record_from_log("slain by Zombie") is False
-    assert tracker.record_from_event({"type": "chat", "message": "not a death"}) is False
+    assert tracker.record_from_event({"type": "player_message", "payload": {"message": "not a death"}}) is False
 
     role = _gatherer()
 
@@ -250,7 +281,7 @@ def test_death_tracker_sources_dedup_empty_cause_and_per_turn_persistence():
         status_fn=lambda: {"health": 20, "food": 20, "dimension": "overworld", "position": {"x": 0, "y": 64, "z": 0}},
         notes_fn=list,
         chat_fn=list,
-        death_source=tracker,
+        death_tracker=tracker,
     )
 
     # Turn 1 makes 2 LLM calls (tool call + final response): both must see the death notice.
@@ -294,13 +325,23 @@ def test_death_tracker_sources_dedup_empty_cause_and_per_turn_persistence():
     header_turn2 = parts_turn2[0].text or ""
     assert "you died" not in header_turn2
 
-    # After dedup window expires, log watcher alone with empty cause still produces a notice.
+    # After dedup window expires, player_death with cause=None is upgraded by log watcher cause.
+    now[0] += 15.0
+    assert tracker.record_from_event({
+        "type": "player_death",
+        "observedAt": "2026-12-12T10:00:15Z",
+        "summary": "Gunther died.",
+        "payload": {"dimension": "overworld", "position": {"x": 1, "y": 64, "z": 1}, "cause": None},
+    }) is True
+    assert tracker.record_from_log("slain by Skeleton") is True
+    notice = tracker.for_turn("inv-upgraded")
+    assert notice is not None
+    assert notice.cause == "slain by Skeleton"
+
+    # After another window, log watcher alone with empty cause still produces unknown cause.
     now[0] += 15.0
     assert tracker.record_from_log("") is True
-    notice = tracker.for_turn("inv-empty")
-    assert notice is not None
-    assert notice.cause == "unknown cause"
-    req_empty = LlmRequest(contents=[types.Content(role="user", parts=[types.Part(text="Turn 3")])])
+    req_empty = LlmRequest(contents=[types.Content(role="user", parts=[types.Part(text="Turn 4")])])
     cb(cast(Any, SimpleNamespace(invocation_id="inv-empty")), req_empty)
     assert req_empty.contents[0].parts is not None
     assert "you died (unknown cause), items dropped at last position" in (req_empty.contents[0].parts[0].text or "")

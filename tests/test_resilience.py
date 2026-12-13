@@ -26,6 +26,14 @@ def _read_records(tmp_path: Path, record_type: str) -> list[dict]:
     return [r for r in records if r["type"] == record_type]
 
 
+async def _invoke_text(llm) -> str:
+    texts = []
+    async for resp in llm.generate_content_async(LlmRequest(contents=[])):
+        if resp.content and resp.content.parts:
+            texts.extend(p.text or "" for p in resp.content.parts)
+    return "".join(texts)
+
+
 def test_llm_limiter_enforces_concurrency_semaphore():
     limiter = LlmLimiter(max_concurrent=4)
     active = 0
@@ -75,25 +83,18 @@ def test_llm_limiter_retries_any_5xx_and_fails_immediately_on_400():
     limiter = LlmLimiter(sleep_fn=_fake_sleep)
     wrapped = limiter.wrap_llm(_MixedStatusLlm(responses=[FakeLlm.text_response("ok")]), agent="Gunther")
 
-    async def _invoke(llm) -> str:
-        texts = []
-        async for resp in llm.generate_content_async(LlmRequest(contents=[])):
-            if resp.content and resp.content.parts:
-                texts.extend(p.text or "" for p in resp.content.parts)
-        return "".join(texts)
-
-    assert asyncio.run(_invoke(wrapped)) == "ok"
+    assert asyncio.run(_invoke_text(wrapped)) == "ok"
     assert len(sleeps) == 3
 
     class _BadRequestLlm(FakeLlm):
         async def generate_content_async(self, llm_request: LlmRequest, stream: bool = False):
-            raise _HttpStatusError(400, "bad request")
+            raise _HttpStatusError(400, "500 timeout")
             yield  # pragma: no cover
 
     sleeps.clear()
     bad_wrapped = limiter.wrap_llm(_BadRequestLlm(responses=[]), agent="Gunther")
     with pytest.raises(_HttpStatusError):
-        asyncio.run(_invoke(bad_wrapped))
+        asyncio.run(_invoke_text(bad_wrapped))
     assert sleeps == []
 
 
@@ -127,14 +128,7 @@ def test_llm_limiter_wrap_llm_retries_n_failures_then_succeeds(tmp_path: Path):
     )
     wrapped = limiter.wrap_llm(_FlakyLlm(responses=[FakeLlm.text_response("recovered")]), agent="WillSmith")
 
-    async def _invoke() -> str:
-        texts = []
-        async for resp in wrapped.generate_content_async(LlmRequest(contents=[])):
-            if resp.content and resp.content.parts:
-                texts.extend(p.text or "" for p in resp.content.parts)
-        return "".join(texts)
-
-    result = asyncio.run(_invoke())
+    result = asyncio.run(_invoke_text(wrapped))
     logger.close()
 
     assert result == "recovered"

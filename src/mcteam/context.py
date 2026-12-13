@@ -26,7 +26,6 @@ class DeathNotice:
     """A player death waiting to be shown on the player's next turn."""
 
     cause: str
-    source: str = ""
 
 
 class DeathTracker:
@@ -44,33 +43,31 @@ class DeathTracker:
         self._active_notice: DeathNotice | None = None
         self._last_recorded_at: float | None = None
 
-    def _record(self, cause: str, source: str) -> bool:
+    def _record(self, cause: str) -> bool:
         now = self._clock_fn()
+        cleaned = " ".join(cause.split()) or "unknown cause"
         if self._pending is not None:
+            if self._pending.cause == "unknown cause" and cleaned != "unknown cause":
+                self._pending = DeathNotice(cause=cleaned)
+                return True
             return False
         if self._last_recorded_at is not None and (now - self._last_recorded_at) < self._dedup_window_s:
             return False
-        cleaned = " ".join(cause.split()) or "unknown cause"
-        self._pending = DeathNotice(cause=cleaned, source=source)
+        self._pending = DeathNotice(cause=cleaned)
         self._last_recorded_at = now
         return True
 
     def record_from_event(self, event: dict[str, Any]) -> bool:
-        """Record a death from a mine-ai-mcp event if it is a death event and not a duplicate."""
-        if event.get("type") != "death" and event.get("kind") != "death":
+        """Record a death from a mine-ai-mcp player_death event if not a duplicate."""
+        if event.get("type") != "player_death":
             return False
-        cause = str(
-            event.get("cause")
-            or event.get("reason")
-            or event.get("message")
-            or event.get("text")
-            or ""
-        )
-        return self._record(cause, source="event")
+        payload = event.get("payload")
+        cause = payload.get("cause") if isinstance(payload, dict) else None
+        return self._record(str(cause or ""))
 
     def record_from_log(self, cause: str) -> bool:
         """Record a death from the server log watcher if not already recorded."""
-        return self._record(cause, source="log")
+        return self._record(cause)
 
     def for_turn(self, invocation_id: str) -> DeathNotice | None:
         """Return the death notice for this turn, preserving it across all LLM calls in the turn."""
@@ -81,36 +78,36 @@ class DeathTracker:
         return self._active_notice
 
 
-def _extract_death_cause(death: DeathNotice | str | None) -> str:
-    if death is None:
-        return ""
-    if isinstance(death, DeathNotice):
-        return death.cause.strip() or "unknown cause"
-    return death.strip()
-
-
-def _format_status(status: Any, death: DeathNotice | str | None = None) -> str:
+def _format_status(status: Any, death: DeathNotice | None = None) -> str:
     """Format a compact one-line status, appending a death notice when present."""
     if isinstance(status, dict):
-        pos = status.get("position") or status.get("pos")
+        situation = status["situation"] if isinstance(status.get("situation"), dict) else status
+        vitals = situation["vitals"] if isinstance(situation.get("vitals"), dict) else situation
+        pos = situation.get("position") or situation.get("pos")
         if isinstance(pos, dict):
             pos_str = f"({pos.get('x', '?')},{pos.get('y', '?')},{pos.get('z', '?')})"
         else:
             pos_str = str(pos) if pos is not None else "?"
-        inv = status.get("inventory")
-        if isinstance(inv, list):
+        inv = situation.get("inventory")
+        if isinstance(inv, dict) and isinstance(inv.get("stacks"), list):
+            inv_items = inv["stacks"][:8]
+        elif isinstance(inv, list):
+            inv_items = inv[:8]
+        else:
+            inv_items = None
+        if inv_items is not None:
             inv_str = ", ".join(
                 f"{item.get('name', '?')}x{item.get('count', 1)}"
                 if isinstance(item, dict)
                 else str(item)
-                for item in inv[:8]
+                for item in inv_items
             )
         else:
             inv_str = str(inv) if inv is not None else ""
         parts = [
-            f"health={status.get('health', '?')}",
-            f"food={status.get('food', '?')}",
-            f"dim={status.get('dimension', '?')}",
+            f"health={vitals.get('health', '?')}",
+            f"food={vitals.get('food', '?')}",
+            f"dim={situation.get('dimension', '?')}",
             f"pos={pos_str}",
         ]
         if inv_str:
@@ -121,9 +118,8 @@ def _format_status(status: Any, death: DeathNotice | str | None = None) -> str:
     else:
         line = " ".join(str(status).split())
 
-    cause = _extract_death_cause(death)
-    if cause:
-        line = f"{line} | you died ({cause}), items dropped at last position"
+    if death is not None:
+        line = f"{line} | you died ({death.cause}), items dropped at last position"
     return f"Status: {line}"
 
 
@@ -206,31 +202,20 @@ def make_bounded_prompt_callback(
     status_fn: Callable[[], Any],
     notes_fn: Callable[[], Any],
     chat_fn: Callable[[], Any],
-    death_source: DeathTracker | Callable[[], DeathNotice | str | None] | None = None,
+    death_tracker: DeathTracker | None = None,
     max_turns: int = 8,
     max_result_chars: int = 160,
 ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
     """Create an ADK before_model_callback that keeps prompt context bounded to max_turns."""
     team = team_list()
     sys_text = role.instructions if team in role.instructions else f"{role.instructions}\n{team}"
-    cached_turn_death: dict[str, DeathNotice | str | None] = {}
-
-    def _death_for_turn(invocation_id: str) -> DeathNotice | str | None:
-        if death_source is None:
-            return None
-        if isinstance(death_source, DeathTracker):
-            return death_source.for_turn(invocation_id)
-        if invocation_id not in cached_turn_death:
-            cached_turn_death.clear()
-            cached_turn_death[invocation_id] = death_source()
-        return cached_turn_death[invocation_id]
 
     def _before_model(callback_context: CallbackContext, llm_request: LlmRequest) -> LlmResponse | None:
         if llm_request.config is None:
             llm_request.config = types.GenerateContentConfig()
         llm_request.config.system_instruction = sys_text
 
-        death = _death_for_turn(callback_context.invocation_id)
+        death = death_tracker.for_turn(callback_context.invocation_id) if death_tracker is not None else None
         header = "\n".join([
             _format_status(status_fn(), death),
             _format_notes(notes_fn()),
