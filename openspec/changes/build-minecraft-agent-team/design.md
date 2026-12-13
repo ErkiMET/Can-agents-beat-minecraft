@@ -228,9 +228,10 @@ The package lives in `src/mcteam/` and is managed with uv (`uv sync`; `requires-
 4. starts the server and waits for "Done"
 5. starts 4 mine-ai-mcp hosts with `bun server/mine-ai-mcp/src/server/host.ts --listen-port <port> --data-root <fresh run dir> --username <bot name>` on ports 25575–25578, then waits on `/health`
 6. starts the position sampler (decision 12). The map server starts only if it has been built (Priorities).
-7. runs the agents
-8. writes the summary
-9. tears everything down in reverse order
+7. builds the agents (players, admin, Proposer, Selector) and runs the map-leak check over the built agent definitions and harness, refusing to start if any leak is found
+8. runs the agents
+9. writes the summary
+10. tears everything down in reverse order
 
 Ctrl-C triggers the same teardown.
 - **`prepare-world`** runs once and does three things:

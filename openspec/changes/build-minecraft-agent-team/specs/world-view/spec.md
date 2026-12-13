@@ -63,11 +63,15 @@ An operator SHALL be able to open any finished run on the same map, using only t
 - **THEN** the map shows the full trails, deaths and ladder steps of that run, and the operator can move to any point in time and see each bot's position at that moment
 
 ### Requirement: Map is operator-only
-The map and its data SHALL be available only to human operators. No agent tool, prompt, note or harness content SHALL include map data or a way to reach the map.
+The map and its data SHALL be available only to human operators. No agent tool, prompt, note or harness content SHALL include map data or a way to reach the map. The launcher SHALL run this check over the built agent definitions and harness before starting a run, and refuse to start if any leak is found.
 
 #### Scenario: Agents cannot reach the map
 - **WHEN** the tool lists and instructions of the player agents, the admin, the Proposer and the Selector are inspected
 - **THEN** none of them offers access to the map or contains position data from the sampler
+
+#### Scenario: Startup refuses a leaking agent definition
+- **WHEN** the launcher builds the player agents, admin, Proposer and Selector and runs the map-leak check
+- **THEN** the run starts only if every built agent definition and the harness pass the check
 
 ### Requirement: Human spectator in the game
 An operator SHALL be able to join the running world with a Minecraft Java client from the LAN, using an account on the server's whitelist, and watch the bots in spectator mode. The human spectator SHALL NOT take part in the game or in scoring. Human operators SHALL NOT be server ops.
