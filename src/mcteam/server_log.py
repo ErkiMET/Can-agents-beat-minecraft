@@ -13,6 +13,8 @@ from mcteam.roles import BOTS
 BOT_ROLES: dict[str, str] = {bot: role for role, bot in BOTS.items()}
 
 AdvancementKind = Literal["advancement", "challenge", "goal"]
+# Readers of the watcher, each with its own read position; a Literal so a typo fails `ty check`.
+Consumer = Literal["team_chat", "ladder", "supervisor"]
 
 _LINE_RE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\] \[[^/\]]+/([A-Z]+)\]: (.*)$")
 _ADV_RE = re.compile(
@@ -165,7 +167,7 @@ class ServerLogWatcher:
         self._offset = 0
         # shortcut: keeps all parsed run events in memory for per-consumer cursors; compact when min cursor advances if runs exceed ~100k events
         self._events: list[ServerEvent] = []
-        self._cursors: dict[str, int] = {}
+        self._cursors: dict[Consumer, int] = {}
 
     def poll(self) -> list[ServerEvent]:
         """Read any new complete lines since last poll and return parsed events."""
@@ -191,7 +193,7 @@ class ServerLogWatcher:
                 self._events.append(event)
         return events
 
-    def poll_for(self, consumer: str) -> list[ServerEvent]:
+    def poll_for(self, consumer: Consumer) -> list[ServerEvent]:
         """Poll for new lines and return only events unread by `consumer`."""
         self.poll()
         idx = self._cursors.get(consumer, 0)
@@ -205,7 +207,11 @@ def read_team_chat(
     logger: RunLogger,
     limit: int = 50,
 ) -> list[str]:
-    """Poll watcher and return up to `limit` team chat lines as `<Bot (Role)> text`."""
+    """Poll watcher and return the newest `limit` team chat lines as `<Bot (Role)> text`.
+
+    Older unread lines are dropped (bounded admin prompt) and replaced by one
+    `(skipped N older lines)` note so the admin knows it missed something.
+    """
     kept: list[str] = []
     for event in watcher.poll_for("team_chat"):
         if not isinstance(event, ChatEvent):
@@ -215,6 +221,6 @@ def read_team_chat(
             logger.log("chat", sender=event.sender, text=event.text, filtered=True)
             continue
         kept.append(f"<{event.sender} ({role})> {event.text}")
-    if limit <= 0:
-        return []
-    return kept[-limit:]
+    skipped = max(len(kept) - max(limit, 0), 0)
+    note = [f"(skipped {skipped} older line{'s' if skipped > 1 else ''})"] if skipped else []
+    return note + kept[skipped:]

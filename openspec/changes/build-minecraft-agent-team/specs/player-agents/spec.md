@@ -7,7 +7,7 @@ Defines the four role-bound player agents that play the game through mine-ai-mcp
 ## ADDED Requirements
 
 ### Requirement: Four players with fixed roles
-The system SHALL run four player agents, each bound to one fixed role: Gatherer, Miner-Smith, Portal-Nether or Pearls-Navigator. They play as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`, in that order. Each role's instructions state its responsibilities on the 13-step ladder and the shared goal of defeating the Ender Dragon. They also list every teammate's bot name and role. Bot names SHALL be 3–16 characters of `[A-Za-z0-9_]`, all different, and SHALL NOT be `Server`, a name suggesting special powers, or a Minecraft entity, block or item name.
+The system SHALL run four player agents, each bound to one fixed role: Gatherer, Miner-Smith, Portal-Nether or Pearls-Navigator. They play as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`, in that order. Each role's instructions state its responsibilities on the 13-step ladder and the shared goal of defeating the Ender Dragon. They also list every teammate's bot name and role. Bot names SHALL be 3–16 characters of `[A-Za-z0-9_]`, all different, and SHALL NOT be `Server` or `Rcon`, a name suggesting special powers, or a Minecraft entity, block or item name.
 
 #### Scenario: Roles are assigned at start
 - **WHEN** a run starts

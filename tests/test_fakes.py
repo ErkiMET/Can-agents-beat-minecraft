@@ -36,7 +36,7 @@ def test_fake_toolset_matches_role_tools_and_supports_pending_settled_and_unretr
     role = _gatherer()
     state = {"pending_tools": {"collect_block"}, "events": [
         {"channel": "chat", "username": "WillSmith", "text": "Need wood", "direction": "incoming"},
-        {"channel": "whisper", "username": "Server", "text": "Stay on role", "direction": "incoming"},
+        {"channel": "whisper", "username": "Rcon", "text": "Stay on role", "direction": "incoming"},
         {"channel": "chat", "username": "Gunther", "text": "On my way", "direction": "outgoing"},
     ]}
     tools = {fn.__name__: fn for fn in make_fake_toolset(role, state=state)}
@@ -144,7 +144,7 @@ def test_fake_read_recent_events_advances_cursor_and_is_not_in_toolset():
     state = {
         "events": [
             {"channel": "chat", "username": "WillSmith", "text": "iron ready", "direction": "incoming"},
-            {"channel": "whisper", "username": "Server", "text": "stay on gathering", "direction": "incoming"},
+            {"channel": "whisper", "username": "Rcon", "text": "stay on gathering", "direction": "incoming"},
             {"channel": "chat", "username": "Gunther", "text": "omw", "direction": "outgoing"},
         ]
     }

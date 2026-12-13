@@ -64,7 +64,7 @@
   - each role's tool list contains only tool names the pinned host exposes, within the pool
   - a harness adding `raw_action`, `read_recent_events` or `set_survival_policy` makes startup refuse
   - every role has the common tools, the portal entry tools and the end-game tools
-  - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server`, not a special-power name, not a Minecraft entity, block or item name)
+  - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server` or `Rcon`, not a special-power name, not a Minecraft entity, block or item name)
 - [ ] 3.2 Build player agent creation (`LlmAgent` + `McpToolset` with `tool_filter` + LiteLLM model), and verify that a player started against a live host lists only its role's tools
 - [x] 3.3 Implement the role guard `before_tool_callback`. It refuses out-of-role tools, chat starting with `/`, chat over 200 characters, and chat over the per-player rate limit. Verify with unit tests on all four refusal paths using a fake tool context.
 - [x] 3.4 Implement the rationale checks in the `before_tool_callback` (design decision 5):

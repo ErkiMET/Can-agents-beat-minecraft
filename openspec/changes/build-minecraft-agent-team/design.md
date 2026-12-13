@@ -74,7 +74,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 - **Name rules, checked by a unit test:**
   - each name is 3–16 characters of `[A-Za-z0-9_]`
   - all names are different
-  - no name is `Server`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
+  - no name is `Server` or `Rcon`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
 - **The names don't say the role.** Each player's instructions list the teammates as name = role, and every chat line the loop puts into a prompt carries the sender's role (decision 13).
 
 **Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
@@ -143,7 +143,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 ### 7. Admin: an in-process agent that whispers over RCON
 The admin has no bot of its own. Everything it observes already comes from the orchestrator and the server log.
 - **Read tools:**
-  - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13).
+  - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13). It returns at most the newest 50 unread lines, to keep the admin's prompt bounded. When older unread lines are dropped, the first line says so, as `(skipped N older lines)`; the dropped lines stay in `latest.log`.
   - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
   - **Intents and actions:** the players' recent intents, tool calls and results, from the orchestrator's in-memory trace.
 - **The only acting tool is `whisper(player, text)`:**
@@ -285,7 +285,7 @@ Operators need to see where the bots are and how they move. The server stays **v
   - It drops events with `direction: "outgoing"`, the bot's own messages, so a player doesn't read back its own chat as if a teammate sent it.
   - It keeps `chat` events only when `username` is one of the four player bots.
   - It keeps `whisper` events only when `username` is `Rcon`, the admin's RCON whispers. With the fallback admin bot (decision 7), the bot's name is allowed instead.
-  - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Server (Admin)> ...`.
+  - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Rcon (Admin)> ...`.
 - The admin's `read_team_chat` applies the same chat rule to the chat lines from the log watcher.
 - Every removed event is logged as `chat`/`whisper` with `filtered: true`. The summary counts them by sender.
 - **Why a plain function:** a function on structured events is easier to unit-test than a callback that rewrites tool results, and the model never calls `read_recent_events` itself.

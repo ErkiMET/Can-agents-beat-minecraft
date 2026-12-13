@@ -9,29 +9,14 @@ confirms no orphan `server.jar` or `host.ts` processes remain after shutdown.
 """
 
 import json
-import subprocess
 import sys
 import tempfile
 import urllib.request
 from pathlib import Path
 
 from mcteam.roles import BOTS, FIRST_PORT
-from mcteam.runtime import HostManager, ServerManager
+from mcteam.runtime import HostManager, ServerManager, check_no_orphans
 from mcteam.world import SEED, reset_world
-
-
-def _check_no_orphans() -> None:
-    try:
-        res = subprocess.run(
-            ["pgrep", "-af", r"server\.jar|host\.ts"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
-        return
-    if res.returncode == 0 and res.stdout.strip():
-        raise RuntimeError(f"Orphan processes remain after shutdown:\n{res.stdout.strip()}")
 
 
 def main() -> int:
@@ -64,7 +49,7 @@ def main() -> int:
                     data = json.load(resp)
                     print(f"{bot} ({port}): HTTP {resp.status} status={data.get('status')}")
 
-    _check_no_orphans()
+    check_no_orphans()
     print("Live runtime integration check passed.")
     return 0
 
