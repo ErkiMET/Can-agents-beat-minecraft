@@ -362,3 +362,18 @@ class HostManager:
 
     def __exit__(self, *_: object) -> None:
         self.stop()
+
+
+def check_no_orphans() -> None:
+    """Raise if any `server.jar` or `host.ts` process outlived its manager (live checks only)."""
+    try:
+        res = subprocess.run(
+            ["pgrep", "-af", r"server\.jar|host\.ts"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        return
+    if res.returncode == 0 and res.stdout.strip():
+        raise RuntimeError(f"Orphan processes remain after shutdown:\n{res.stdout.strip()}")

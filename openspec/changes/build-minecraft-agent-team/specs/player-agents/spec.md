@@ -7,7 +7,7 @@ Defines the four role-bound player agents that play the game through mine-ai-mcp
 ## ADDED Requirements
 
 ### Requirement: Four players with fixed roles
-The system SHALL run four player agents, each bound to one fixed role: Gatherer, Miner-Smith, Portal-Nether or Pearls-Navigator. They play as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`, in that order. Each role's instructions state its responsibilities on the 13-step ladder and the shared goal of defeating the Ender Dragon. They also list every teammate's bot name and role. Bot names SHALL be 3–16 characters of `[A-Za-z0-9_]`, all different, and SHALL NOT be `Server`, a name suggesting special powers, or a Minecraft entity, block or item name.
+The system SHALL run four player agents, each bound to one fixed role: Gatherer, Miner-Smith, Portal-Nether or Pearls-Navigator. They play as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`, in that order. Each role's instructions state its responsibilities on the 13-step ladder and the shared goal of defeating the Ender Dragon. They also list every teammate's bot name and role. Bot names SHALL be 3–16 characters of `[A-Za-z0-9_]`, all different, and SHALL NOT be `Server` or `Rcon`, a name suggesting special powers, or a Minecraft entity, block or item name.
 
 #### Scenario: Roles are assigned at start
 - **WHEN** a run starts
@@ -104,7 +104,7 @@ Players SHALL coordinate with each other only through the in-game public chat, b
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove:
 - every public chat message whose sender is not one of the four player bots
-- every whisper whose sender is not the admin's sender (`Server` for RCON whispers)
+- every whisper whose sender is not the admin's sender (`Rcon` for RCON whispers)
 - every event the player's own bot sent
 
 This is enforced in code, not by instructions. Removed messages from other senders SHALL be recorded in the run log as filtered, with their sender.
