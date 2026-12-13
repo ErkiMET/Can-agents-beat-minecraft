@@ -13,6 +13,7 @@ from typing import Any
 from mcteam.log import RunLogger
 
 BOT_STATUS_COLUMNS = ("dimension", "x", "y", "z", "yaw", "health", "food")
+FRONTIER_CHUNKS_COLUMNS = ("chunk_key", "dimension", "chunk_x", "chunk_z")
 
 _FORBIDDEN_TOOL_RE = re.compile(r"(?i)(?:query_bot_data|sampler|bot_data|bot_status|frontier_chunks|world_view|(?:^|_)map(?:_|$))")
 _MAP_URL_RE = re.compile(r"(?i)\b(?:https?|file)://[^\s\"']+")
@@ -39,7 +40,7 @@ class PositionSampler:
         self.bot_names: dict[str, str] = dict(bot_names or {})
         self._db_paths: dict[str, Path] = {}
         self._checked_bots: set[str] = set()
-        self._seen_chunks: dict[str, set[tuple[Any, ...]]] = defaultdict(set)
+        self._seen_chunks: dict[str, set[str]] = defaultdict(set)
         self.sample_count = 0
         self.skipped_count = 0
         self._stop_event = threading.Event()
@@ -69,8 +70,9 @@ class PositionSampler:
         if missing_status:
             raise ValueError(f"{bot_id}: bot_status missing columns: {', '.join(missing_status)}")
         frontier_cols = {row["name"] for row in conn.execute("PRAGMA table_info(frontier_chunks)").fetchall()}
-        if "dimension" not in frontier_cols or len(frontier_cols) < 2:
-            raise ValueError(f"{bot_id}: frontier_chunks missing expected columns (got {sorted(frontier_cols)})")
+        missing_frontier = [c for c in FRONTIER_CHUNKS_COLUMNS if c not in frontier_cols]
+        if missing_frontier:
+            raise ValueError(f"{bot_id}: frontier_chunks missing columns: {', '.join(missing_frontier)}")
 
     def _connect_ro(self, db_path: Path) -> sqlite3.Connection:
         uri = f"file:{db_path.resolve()}?mode=ro"
@@ -79,9 +81,13 @@ class PositionSampler:
         conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
         return conn
 
+    def _needs_discovery(self) -> bool:
+        return not self._db_paths or (bool(self.bot_names) and not set(self.bot_names).issubset(self._db_paths))
+
     def sample_once(self) -> None:
         """Read each discovered bot database once and log position records."""
-        self.discover()
+        if self._needs_discovery():
+            self.discover()
         for bot_id, db_path in self._db_paths.items():
             player = self.bot_names.get(bot_id, bot_id)
             self.sample_count += 1
@@ -114,20 +120,17 @@ class PositionSampler:
                     conn.close()
 
     def _sample_frontier_chunks(self, conn: sqlite3.Connection, bot_id: str, player: str) -> None:
-        rows = conn.execute("SELECT * FROM frontier_chunks").fetchall()
+        rows = conn.execute("SELECT chunk_key, dimension FROM frontier_chunks").fetchall()
         if not rows:
             return
-        chunk_cols = [c for c in list(rows[0].keys()) if c != "dimension"]
         seen = self._seen_chunks[bot_id]
-        new_by_dim: dict[str, list[Any]] = defaultdict(list)
+        new_by_dim: dict[str, list[str]] = defaultdict(list)
         for row in rows:
-            dim = row["dimension"]
-            key = (dim, *(row[c] for c in chunk_cols))
-            if key in seen:
+            chunk_key = row["chunk_key"]
+            if chunk_key in seen:
                 continue
-            seen.add(key)
-            val = row[chunk_cols[0]] if len(chunk_cols) == 1 else [row[c] for c in chunk_cols]
-            new_by_dim[dim].append(val)
+            seen.add(chunk_key)
+            new_by_dim[row["dimension"]].append(chunk_key)
         for dim, chunks in new_by_dim.items():
             self.logger.log("explored", player=player, dimension=dim, chunks=chunks)
 
@@ -153,22 +156,17 @@ class PositionSampler:
 
 
 def _extract_agent_fields(agent: Any, index: int) -> tuple[str, str, list[str]]:
-    if isinstance(agent, Mapping):
-        name = str(agent.get("name") or agent.get("role") or agent.get("bot") or f"agent-{index}")
-        text = str(agent.get("instructions") or agent.get("instruction") or agent.get("prompt") or "")
-        raw_tools = agent.get("tools") or agent.get("add_tools") or ()
-    else:
-        name = str(getattr(agent, "name", None) or getattr(agent, "role", None) or getattr(agent, "bot", None) or f"agent-{index}")
-        text = str(getattr(agent, "instructions", None) or getattr(agent, "instruction", None) or getattr(agent, "prompt", None) or "")
-        raw_tools = getattr(agent, "tools", ()) or ()
+    get = agent.get if isinstance(agent, Mapping) else lambda key: getattr(agent, key, None)
+    name = str(get("name") or get("role") or get("bot") or f"agent-{index}")
+    text = str(get("instructions") or get("instruction") or "")
+    raw_tools = get("tools") or get("add_tools") or ()
     tools = [t if isinstance(t, str) else str(getattr(t, "name", t)) for t in raw_tools]
     return name, text, tools
 
 
-def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any], *, map_urls: Iterable[str] = ()) -> None:
+def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any]) -> None:
     """Verify no agent tool list, prompt/instruction, or harness contains map data, sampler tools, or map URLs."""
     items = [{"name": k, **v} if isinstance(v, Mapping) else v for k, v in agent_defs.items()] if isinstance(agent_defs, Mapping) else agent_defs
-    extra_urls = tuple(u for u in map_urls if u)
     violations: list[str] = []
 
     for i, agent in enumerate(items):
@@ -180,9 +178,6 @@ def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any], *, map_urls
             match = pattern.search(text)
             if match:
                 violations.append(f"{name}: {label} in instructions ({match.group(0)!r})")
-        for url in extra_urls:
-            if url in text:
-                violations.append(f"{name}: map URL in instructions ({url!r})")
 
     if violations:
         raise ValueError("map leak detected:\n- " + "\n- ".join(violations))

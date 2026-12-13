@@ -37,16 +37,21 @@ def _make_bot_db(
     conn.execute(
         """
         CREATE TABLE frontier_chunks (
-            dimension TEXT,
-            chunk_x INTEGER,
-            chunk_z INTEGER
+            chunk_key TEXT PRIMARY KEY,
+            dimension TEXT NOT NULL,
+            chunk_x INTEGER NOT NULL,
+            chunk_z INTEGER NOT NULL,
+            scanned_at TEXT,
+            surface_water_fraction REAL,
+            is_frontier INTEGER
         )
         """
     )
     if status_row is not None:
         conn.execute("INSERT INTO bot_status VALUES (?, ?, ?, ?, ?, ?, ?)", status_row)
     if chunks:
-        conn.executemany("INSERT INTO frontier_chunks VALUES (?, ?, ?)", chunks)
+        rows = [(f"{dim}|{cx}|{cz}", dim, cx, cz, "2026-12-13T00:00:00Z", 0.0, 1) for dim, cx, cz in chunks]
+        conn.executemany("INSERT INTO frontier_chunks VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
     conn.commit()
     conn.close()
     return db_path
@@ -91,10 +96,17 @@ def test_sampler_logs_only_new_frontier_chunks(tmp_path: Path):
         sampler.sample_once()
         # Second sample with no new chunks should not emit another explored record
         sampler.sample_once()
-        # Add a new chunk and a Nether chunk
+        # Add a new chunk, a Nether chunk, and update an existing row's metadata
         conn = sqlite3.connect(db_path)
-        conn.execute("INSERT INTO frontier_chunks VALUES ('overworld', 2, 3)")
-        conn.execute("INSERT INTO frontier_chunks VALUES ('the_nether', 0, 1)")
+        conn.execute(
+            "INSERT INTO frontier_chunks VALUES ('overworld|2|3', 'overworld', 2, 3, '2026-12-13T00:01:00Z', 0.2, 1)"
+        )
+        conn.execute(
+            "INSERT INTO frontier_chunks VALUES ('the_nether|0|1', 'the_nether', 0, 1, '2026-12-13T00:01:00Z', 0.0, 1)"
+        )
+        conn.execute(
+            "UPDATE frontier_chunks SET scanned_at = '2026-12-13T00:01:00Z', is_frontier = 0 WHERE chunk_key = 'overworld|0|0'"
+        )
         conn.commit()
         conn.close()
         sampler.sample_once()
@@ -103,11 +115,11 @@ def test_sampler_logs_only_new_frontier_chunks(tmp_path: Path):
     assert len(explored) == 3
     assert explored[0]["player"] == "WillSmith"
     assert explored[0]["dimension"] == "overworld"
-    assert sorted(explored[0]["chunks"]) == [[0, 0], [1, -2]]
+    assert sorted(explored[0]["chunks"]) == ["overworld|0|0", "overworld|1|-2"]
     assert explored[1]["dimension"] == "overworld"
-    assert explored[1]["chunks"] == [[2, 3]]
+    assert explored[1]["chunks"] == ["overworld|2|3"]
     assert explored[2]["dimension"] == "the_nether"
-    assert explored[2]["chunks"] == [[0, 1]]
+    assert explored[2]["chunks"] == ["the_nether|0|1"]
 
 
 def test_sampler_schema_check_fails_on_missing_column(tmp_path: Path):
@@ -116,13 +128,31 @@ def test_sampler_schema_check_fails_on_missing_column(tmp_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL)")
-    conn.execute("CREATE TABLE frontier_chunks (dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)")
+    conn.execute("CREATE TABLE frontier_chunks (chunk_key TEXT, dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)")
     conn.commit()
     conn.close()
 
     with RunLogger(tmp_path / "run.jsonl") as logger:
         sampler = PositionSampler(data_root, logger)
         with pytest.raises(ValueError, match="bot_status"):
+            sampler.check_schema()
+
+
+def test_sampler_schema_check_fails_on_missing_frontier_column(tmp_path: Path):
+    data_root = tmp_path / "data"
+    db_path = data_root / "world-1" / "bots" / "Fireboy" / "bot-data.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL, yaw REAL, health REAL, food INTEGER)"
+    )
+    conn.execute("CREATE TABLE frontier_chunks (dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)")
+    conn.commit()
+    conn.close()
+
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        sampler = PositionSampler(data_root, logger)
+        with pytest.raises(ValueError, match="frontier_chunks"):
             sampler.check_schema()
 
 
@@ -218,6 +248,28 @@ def test_sampler_discovers_late_databases_and_maps_bot_names(tmp_path: Path):
 
     pos = [r for r in _read_jsonl(log_path) if r["type"] == "position"]
     assert [r["player"] for r in pos] == ["Gunther", "Gunther", "Fireboy"]
+
+
+def test_sampler_reuses_discovered_paths_without_reglobbing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data_root = tmp_path / "data"
+    _make_bot_db(data_root / "world-1" / "bots" / "Gunther" / "bot-data.sqlite")
+
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        sampler = PositionSampler(data_root, logger)
+        calls = 0
+        orig_discover = sampler.discover
+
+        def counted_discover() -> dict[str, Path]:
+            nonlocal calls
+            calls += 1
+            return orig_discover()
+
+        monkeypatch.setattr(sampler, "discover", counted_discover)
+        sampler.sample_once()
+        sampler.sample_once()
+        sampler.sample_once()
+
+    assert calls == 1
 
 
 def test_check_no_map_leak_passes_for_harness_json():
