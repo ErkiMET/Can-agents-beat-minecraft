@@ -301,9 +301,15 @@ def test_build_digest_skips_truncated_line_and_reads_real_llm_call_fields(tmp_pa
 
 def test_grade_last_accepted_grades_and_persists(tmp_path: Path):
     store = SimStore(tmp_path / "sim.json")
-    kw = {"problem_name": "p", "what": {"Gatherer": {"instructions": "x"}}, "rationale": "r", "roles": ["Gatherer"]}
-    store.append_attempt(problem_id=None, run="r1", accepted=True, predicted=["deaths.drowning <= 0"], model="m", **kw)
-    store.append_attempt(problem_id="P1", run="r2", accepted=False, predicted=["a <= 1"], model="m", **kw)
+    what = {"Gatherer": {"instructions": "x"}}
+    store.append_attempt(
+        problem_id=None, problem_name="p", run="r1", accepted=True, what=what, rationale="r",
+        roles=["Gatherer"], predicted=["deaths.drowning <= 0"], model="m",
+    )
+    store.append_attempt(
+        problem_id="P1", run="r2", accepted=False, what=what, rationale="r",
+        roles=["Gatherer"], predicted=["a <= 1"], model="m",
+    )
 
     attempt = store.grade_last_accepted({"deaths": {"drowning": 0}})
     assert attempt is not None
