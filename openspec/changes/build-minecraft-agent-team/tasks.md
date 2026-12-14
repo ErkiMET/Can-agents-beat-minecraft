@@ -104,7 +104,7 @@
   - `whisper`, with Python validation first: a teammate name, one line, at most 200 characters, no leading `/`, and the cool-down. It then sends exactly `msg <player> <text>` over RCON, or calls the fallback bot.
 
   Verify with unit tests for every refusal rule and that no other RCON command can be sent, and with a test that the admin's tools open no connection to any player host.
-- [ ] 4.4 Write the admin instructions (role table with bot names, intent labels `in_role`/`off_role`/`detour` as structured output from one batched call per review, restate the role only). Also write the code-side drift window, starting strict (for example M = 5 of N = 6, no teammate request, cool-down; design decision 7), and the review loop on a fixed cadence. Verify with unit tests that the threshold decides correctly on labelled intent sequences, and in a test run that a player told to farm off-role receives exactly one corrective whisper within the cool-down window.
+- [x] 4.4 Write the admin instructions (role table with bot names, intent labels `in_role`/`off_role`/`detour` as structured output from one batched call per review, restate the role only). Also write the code-side drift window, starting strict (for example M = 5 of N = 6, no teammate request, cool-down; design decision 7), and the review loop on a fixed cadence. Verify with unit tests that the threshold decides correctly on labelled intent sequences, and in a test run that a player told to farm off-role receives exactly one corrective whisper within the cool-down window.
 
 ## 5. Run logging and verification
 
