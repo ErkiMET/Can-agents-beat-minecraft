@@ -234,4 +234,62 @@ def test_session_error_triggers_toolset_reconnect_and_logs_recovery(tmp_path):
     asyncio.run(scenario())
 
 
+def test_failed_recovery_keeps_gate_cleared_and_logs_failure(tmp_path):
+    async def scenario():
+        host_mgr = _make_host_manager(tmp_path, health_check=lambda url: False)
+        host_mgr.startup_timeout = 0.01
+        logger = RunLogger(tmp_path / "run.jsonl")
+        sup = BotSupervisor(
+            bots=[("Gunther", 25575)],
+            host_manager=host_mgr,
+            health_check=lambda url: False,
+            logger=logger,
+            poll_interval=0.01,
+            reconnect_grace=0.02,
+        )
+
+        await sup.step()
+        await sup._recovering["Gunther"]
+        logger.close()
+
+        assert not sup.gates["Gunther"].is_set()
+        records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+        recovery_records = [r for r in records if r["type"] == "recovery"]
+        assert len(recovery_records) == 1
+        assert recovery_records[0]["player"] == "Gunther"
+        assert recovery_records[0]["action"] == "recovery_failed"
+        assert "failed health check" in recovery_records[0]["error"]
+
+    asyncio.run(scenario())
+
+
+def test_handle_session_error_does_not_unpause_during_active_recovery(tmp_path):
+    async def scenario():
+        host_mgr = _make_host_manager(tmp_path)
+        reconnected: list[str] = []
+        sup = BotSupervisor(
+            bots=[("Gunther", 25575)],
+            host_manager=host_mgr,
+            reconnect_toolset=lambda bot: reconnected.append(bot),
+            health_check=lambda url: False,
+            poll_interval=0.01,
+            reconnect_grace=0.2,
+        )
+
+        await sup.step()
+        await asyncio.sleep(0.02)
+        assert not sup.gates["Gunther"].is_set()
+
+        handled = await sup.handle_session_error("Gunther", RuntimeError("Missing or invalid session"))
+        assert handled is True
+        assert not sup.gates["Gunther"].is_set()
+        assert reconnected == []
+
+        sup._recovering["Gunther"].cancel()
+        await asyncio.gather(sup._recovering["Gunther"], return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+
 

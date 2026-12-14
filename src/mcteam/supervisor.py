@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from mcteam.log import RunLogger
-from mcteam.runtime import HostManager, _default_health_check
+from mcteam.runtime import HostManager, default_health_check, health_url
 from mcteam.server_log import ServerLogWatcher
 
 _SESSION_ERROR_NEEDLE = "missing or invalid session"
@@ -51,7 +51,7 @@ class BotSupervisor:
         log_watcher: ServerLogWatcher | None = None,
         gates: dict[str, asyncio.Event] | None = None,
         reconnect_toolset: Callable[[str], Any] | None = None,
-        health_check: Callable[[str], bool] = _default_health_check,
+        health_check: Callable[[str], bool] = default_health_check,
         logger: RunLogger | None = None,
         poll_interval: float = 1.0,
         reconnect_grace: float = 10.0,
@@ -88,9 +88,6 @@ class BotSupervisor:
                 self._pending_disconnects.pop(player, None)
                 self._rejoined.add(player)
 
-    def _health_url(self, port: int) -> str:
-        return f"http://127.0.0.1:{port}/health"
-
     async def step(self) -> None:
         """Poll log watcher and host health once, launching per-bot recovery where needed."""
         self._poll_log()
@@ -99,7 +96,7 @@ class BotSupervisor:
                 continue
             reason = self._pending_disconnects.pop(bot, None)
             wait_for_join = reason is not None
-            if reason is None and not self.health_check(self._health_url(port)):
+            if reason is None and not self.health_check(health_url(port)):
                 reason = "health_check_failed"
             if reason is not None:
                 self.gates[bot].clear()
@@ -109,7 +106,7 @@ class BotSupervisor:
 
     def _is_recovered(self, bot: str, port: int, wait_for_join: bool) -> bool:
         self._poll_log()
-        healthy = self.health_check(self._health_url(port))
+        healthy = self.health_check(health_url(port))
         if not healthy:
             return False
         if wait_for_join:
@@ -135,6 +132,7 @@ class BotSupervisor:
             if self.reconnect_toolset is not None:
                 await _maybe_await(self.reconnect_toolset(bot))
 
+            self.gates[bot].set()
             if self.logger is not None:
                 self.logger.log(
                     "recovery",
@@ -143,15 +141,25 @@ class BotSupervisor:
                     action=action,
                     data_root=str(self.host_manager.data_root),
                 )
+        except Exception as exc:  # noqa: BLE001
+            if self.logger is not None:
+                self.logger.log(
+                    "recovery",
+                    player=bot,
+                    reason=reason,
+                    action="recovery_failed",
+                    error=str(exc),
+                )
         finally:
             self._rejoined.discard(bot)
-            self.gates[bot].set()
             self._recovering.pop(bot, None)
 
     async def handle_session_error(self, bot: str, exc: BaseException) -> bool:
         """Reconnect `bot`'s MCP toolset if `exc` indicates a missing/invalid session."""
         if not is_session_error(exc):
             return False
+        if bot in self._recovering and not self._recovering[bot].done():
+            return True
         gate = self.gates.get(bot)
         if gate is not None:
             gate.clear()
