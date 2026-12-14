@@ -27,9 +27,10 @@ The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.
 ## Requirements
 
 - Python 3.12+ and [uv](https://docs.astral.sh/uv/)
-- [Bun](https://bun.sh/) 1.4+ (runs `mine-ai-mcp`)
+- [Bun](https://bun.sh/) 1.4+ (runs `mine-ai-mcp`; Node is not needed)
 - Java 21 (runs the Minecraft 1.21.4 server)
-- University of Oulu network or VPN (access to Lehmus AI)
+- `git` and internet access for `prepare-world`
+- University of Oulu network or VPN (access to Lehmus AI, only for real runs)
 
 ## Setup
 
@@ -39,19 +40,24 @@ The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.
    uv sync
    ```
 
-2. Create `.env` from `.env.example` and fill in your credentials (never commit `.env`):
+2. Create `.env` from `.env.example` and fill it in (never commit `.env`):
 
    ```bash
    cp .env.example .env
    ```
 
-   Required variables: `LEHMUS_API_KEY`, `LEHMUS_BASE_URL`, `MODEL`.
+   - `LEHMUS_API_KEY`, `LEHMUS_BASE_URL`, `MODEL`: the model endpoint.
+   - `RCON_PASSWORD`: any password. The server and the admin's whispers use it. `RCON_PORT` is optional (default 25585).
+   - `ACCEPT_MINECRAFT_EULA=true`: set it after reading <https://aka.ms/MinecraftEULA>. Without it `prepare-world` stops.
+   - `OPERATORS`: optional, comma-separated extra names for the server whitelist.
 
-3. Download the Minecraft server, generate the base world archive, and clone `mine-ai-mcp`:
+3. Prepare the server once. This downloads the 1.21.4 server jar (checked against Mojang's SHA-1), writes `eula.txt`, `server.properties` (seed `97996358`, Easy, offline mode, whitelist, RCON) and the whitelist, generates the world once into `worlds/seed-97996358.tar`, and clones `mine-ai-mcp` at the pinned commit into `server/mine-ai-mcp/` with `bun install --frozen-lockfile`:
 
    ```bash
    uv run python -m mcteam prepare-world
    ```
+
+   It takes a few minutes. Re-running it keeps the existing archive and jar. Each run restores the world from the archive, so the files in `server/` are disposable. `server/`, `worlds/` and `.env` are git-ignored.
 
 ## Usage
 
