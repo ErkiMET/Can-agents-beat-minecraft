@@ -60,6 +60,7 @@ from mcteam.server_log import (
     DeathEvent,
     ServerLogWatcher,
 )
+from mcteam.sim import SimStore
 from mcteam.summary import build_summary, write_summary
 from mcteam.supervisor import BotSupervisor
 from mcteam.world import PINNED_COMMIT, SEED, offline_uuid, reset_world
@@ -719,6 +720,7 @@ async def run_team(
             mine_ai_mcp_commit=PINNED_COMMIT,
             roles={r.role: {"bot": r.bot, "port": r.port, "tools": sorted(r.tools)} for r in roles},
             harness=harness_data,
+            sim=SimStore(root / "memory" / "sim.json").data if sim_enabled else None,
         )
         run_started = True
         started_at = time.monotonic()

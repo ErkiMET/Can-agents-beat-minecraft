@@ -502,3 +502,19 @@ def test_mcp_observer_enters_and_exits_in_same_task_across_cross_task_close(monk
     assert len(enter_exit_tasks) == 2
     assert enter_exit_tasks[0] is not None
     assert enter_exit_tasks[0] is enter_exit_tasks[1]
+
+
+def _run_start(tmp_path: Path, *, sim_enabled: bool) -> dict:
+    result = asyncio.run(
+        run_team(root=tmp_path, minutes=0.005, sim_enabled=sim_enabled, dry_run=True, turn_delay_s=0.05, admin_cadence_s=0.1)
+    )
+    return next(r for r in _read_records(result.log_path) if r["type"] == "run_start")
+
+
+def test_run_start_snapshots_sim_when_on_and_omits_it_for_baseline(tmp_path: Path) -> None:
+    _copy_harness(tmp_path)
+    (tmp_path / "memory").mkdir(exist_ok=True)
+    (tmp_path / "memory" / "sim.json").write_text('{"next_id": 2, "problems": [{"id": 1}]}', encoding="utf-8")
+
+    assert _run_start(tmp_path, sim_enabled=True)["sim"] == {"next_id": 2, "problems": [{"id": 1}]}
+    assert _run_start(tmp_path, sim_enabled=False)["sim"] is None
