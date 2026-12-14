@@ -11,38 +11,50 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent, RunConfig
-from google.adk.agents.invocation_context import LlmCallsLimitExceededError
 from google.adk.runners import InMemoryRunner
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
 from google.genai import types
 from mcp.client import streamable_http
 
+from mcteam.context import TURN_RUN_CONFIG, DeathTracker, run_bounded_turn
 from mcteam.guards import INFO_TOOLS, PlayerGuards
 from mcteam.log import RunLogger
-from mcteam.resilience import TURN_RUN_CONFIG
 from mcteam.roles import BOTS, Role
 
 BOT_TO_ROLE: dict[str, str] = {bot: role for role, bot in BOTS.items()}
+NON_FOREGROUND_TOOLS = INFO_TOOLS | frozenset({"cancel_foreground_action"})
 DEFAULT_WAIT_TIMEOUT_MS = 5000
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
 
 
 def _unwrap_tool_payload(response: Any) -> Any:
-    """Extract structured JSON data from an MCP CallToolResult dict or return plain dicts as-is."""
+    """Extract structured JSON data from an MCP CallToolResult or ActionOutput dict."""
     if not isinstance(response, dict):
         return response
+    data: Any = response
     sc = response.get("structuredContent")
     if isinstance(sc, dict):
         inner = sc.get("response")
-        if isinstance(inner, dict) and "data" in inner:
-            return inner["data"]
-        return sc
-    return response
+        data = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
+    if isinstance(data, dict) and isinstance(data.get("result"), dict):
+        return data["result"]
+    return data
+
+
+def _clamp_timeout_ms(raw: Any, default_ms: int, max_ms: int) -> int:
+    """Parse a model-supplied timeout safely, falling back to default_ms on invalid input."""
+    if raw is None or isinstance(raw, bool):
+        return default_ms
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        return default_ms
+    return min(max(1, parsed), max_ms)
 
 
 class AsyncActionWrapper:
-    """Injects submission_id + bounded wait_timeout_ms and formats RESULT_NOT_RETRIEVED errors."""
+    """Injects foreground submission metadata, bounds timeouts, and formats RESULT_NOT_RETRIEVED."""
 
     def __init__(
         self,
@@ -55,26 +67,27 @@ class AsyncActionWrapper:
         self.max_wait_timeout_ms = max_wait_timeout_ms
         self.wait_action_default_ms = wait_action_default_ms
         self.wait_action_max_ms = wait_action_max_ms
-        self.pending_submission_id: str | None = None
+        self.pending_action_id: str | None = None
 
     def before_tool_callback(self, tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
         tool_name = getattr(tool, "name", None) or str(tool)
-        if tool_name == "wait_for_action" and isinstance(args, dict):
-            if not args.get("submission_id") and self.pending_submission_id:
-                args["submission_id"] = self.pending_submission_id
-            raw_wait = args.get("wait_timeout_ms")
-            if raw_wait is None:
-                args["wait_timeout_ms"] = self.wait_action_default_ms
-            else:
-                args["wait_timeout_ms"] = min(max(1, int(raw_wait)), self.wait_action_max_ms)
-        elif tool_name not in INFO_TOOLS and isinstance(args, dict):
+        if not isinstance(args, dict):
+            return None
+        if tool_name == "wait_for_action":
+            if not args.get("action_id") and self.pending_action_id:
+                args["action_id"] = self.pending_action_id
+            args["timeout_ms"] = _clamp_timeout_ms(
+                args.get("timeout_ms"), self.wait_action_default_ms, self.wait_action_max_ms
+            )
+        elif tool_name == "cancel_foreground_action":
+            if not args.get("action_id") and self.pending_action_id:
+                args["action_id"] = self.pending_action_id
+        elif tool_name not in NON_FOREGROUND_TOOLS:
             if not args.get("submission_id"):
                 args["submission_id"] = uuid.uuid4().hex[:12]
-            raw_wait = args.get("wait_timeout_ms")
-            if raw_wait is None:
-                args["wait_timeout_ms"] = self.default_wait_timeout_ms
-            else:
-                args["wait_timeout_ms"] = min(max(1, int(raw_wait)), self.max_wait_timeout_ms)
+            args["wait_timeout_ms"] = _clamp_timeout_ms(
+                args.get("wait_timeout_ms"), self.default_wait_timeout_ms, self.max_wait_timeout_ms
+            )
         return None
 
     def after_tool_callback(
@@ -84,63 +97,62 @@ class AsyncActionWrapper:
         tool_context: Any,
         tool_response: Any,
     ) -> dict[str, Any] | None:
-        tool_name = getattr(tool, "name", None) or str(tool)
         payload = _unwrap_tool_payload(tool_response)
         raw_text = json.dumps(tool_response, default=str) if isinstance(tool_response, dict) else str(tool_response)
+        is_dict = isinstance(payload, dict)
+        state = payload.get("state") if is_dict else None
+        code = payload.get("code") if is_dict else None
 
-        if "RESULT_NOT_RETRIEVED" in raw_text:
-            sub_id = (
-                (payload.get("submission_id") if isinstance(payload, dict) else None)
-                or self.pending_submission_id
+        if code == "RESULT_NOT_RETRIEVED" or "RESULT_NOT_RETRIEVED" in raw_text:
+            action_id = (
+                (payload.get("unretrievedActionId") or payload.get("actionId") if is_dict else None)
+                or self.pending_action_id
                 or "unknown"
             )
+            if action_id != "unknown":
+                self.pending_action_id = str(action_id)
             return {
                 "ok": False,
                 "error": (
-                    f"RESULT_NOT_RETRIEVED: previous action {sub_id} is still pending; "
-                    f"call wait_for_action(submission_id={sub_id!r}) before starting another foreground action."
+                    f"RESULT_NOT_RETRIEVED: previous action {action_id} is still pending; "
+                    f"call wait_for_action(action_id={action_id!r}) before starting another foreground action."
                 ),
-                "submission_id": sub_id,
+                "action_id": action_id,
             }
 
-        status = payload.get("status") if isinstance(payload, dict) else None
-        resp_sub_id = payload.get("submission_id") if isinstance(payload, dict) else None
-        if status == "pending":
-            self.pending_submission_id = resp_sub_id or (args.get("submission_id") if isinstance(args, dict) else None)
-        elif status == "settled" or (tool_name == "wait_for_action" and (not isinstance(payload, dict) or payload.get("ok", True))):
-            self.pending_submission_id = None
+        if state in ("accepted", "pending"):
+            act_id = payload.get("actionId") if is_dict else None
+            if act_id:
+                self.pending_action_id = str(act_id)
+        elif state == "refused":
+            ref_id = (payload.get("unretrievedActionId") or payload.get("activeActionId")) if is_dict else None
+            if ref_id:
+                self.pending_action_id = str(ref_id)
+        elif state == "settled":
+            self.pending_action_id = None
         return None
-
-
-def extract_death_events(events: list[dict[str, Any]], bot_name: str) -> list[str]:
-    """Extract death cause strings for `bot_name` from raw event feed items."""
-    causes: list[str] = []
-    for ev in events:
-        if ev.get("channel") != "death" and ev.get("type") != "death":
-            continue
-        who = ev.get("username") or ev.get("player")
-        if who is not None and str(who) != bot_name:
-            continue
-        cause = str(ev.get("cause") or ev.get("reason") or ev.get("text") or "unknown cause").strip()
-        causes.append(cause or "unknown cause")
-    return causes
 
 
 def filter_events(
     events: list[dict[str, Any]],
     bot_name: str,
-    admin_sender: str = "Server",
+    admin_sender: str = "Rcon",
     logger: RunLogger | None = None,
 ) -> list[str]:
-    """Filter raw chat/whisper events to trusted team/admin senders and label each kept line."""
+    """Filter raw mine-ai-mcp player_message events to trusted team/admin senders and label each kept line."""
     kept: list[str] = []
     for ev in events:
-        channel = ev.get("channel")
+        if ev.get("type") != "player_message":
+            continue
+        payload = ev.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        channel = payload.get("channel")
         if channel not in ("chat", "whisper"):
             continue
-        username = str(ev.get("username", ""))
-        text = str(ev.get("text", ""))
-        direction = ev.get("direction", "incoming")
+        username = str(payload.get("username", ""))
+        text = str(payload.get("message", ""))
+        direction = payload.get("direction", "incoming")
 
         is_outgoing = direction == "outgoing" or username == bot_name
         if is_outgoing:
@@ -228,12 +240,13 @@ class PlayerLoop:
         status_cache: dict[str, dict[str, Any]] | None = None,
         stop_event: asyncio.Event | None = None,
         logger: RunLogger | None = None,
-        admin_sender: str = "Server",
+        admin_sender: str = "Rcon",
         max_llm_calls: int = TURN_RUN_CONFIG.max_llm_calls,
         app_name: str = "mcteam",
         turn_delay_s: float = 0.0,
         gate: asyncio.Event | None = None,
         on_session_error: Callable[[BaseException], Any] | None = None,
+        death_tracker: DeathTracker | None = None,
     ) -> None:
         self.role = role
         self.agent = agent
@@ -248,16 +261,10 @@ class PlayerLoop:
         self.turn_delay_s = turn_delay_s
         self.gate = gate
         self.on_session_error = on_session_error
+        self.death_tracker = death_tracker if death_tracker is not None else DeathTracker()
         self.latest_chat: list[str] = []
-        self._pending_death: str | None = None
         self.runner = InMemoryRunner(agent=agent, app_name=app_name)
         self._session_id: str | None = None
-
-    def consume_death(self) -> str | None:
-        """Return and clear the latest pending death cause from the event feed."""
-        death = self._pending_death
-        self._pending_death = None
-        return death
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
@@ -268,8 +275,8 @@ class PlayerLoop:
             self._session_id = session.id
         return self._session_id
 
-    async def run_turn(self, turn: int) -> str:
-        """Execute one observe -> filter -> prompt -> model turn."""
+    async def run_turn(self, turn: int) -> bool:
+        """Execute one observe -> filter -> prompt -> bounded model turn."""
         try:
             raw_events = await _maybe_await(
                 self.read_recent_events(response_format="json", rationale=ORCHESTRATOR_RATIONALE)
@@ -288,9 +295,9 @@ class PlayerLoop:
                 logger=self.logger,
             )
             self.latest_chat = chat_lines
-            deaths = extract_death_events(events, self.role.bot)
-            if deaths:
-                self._pending_death = deaths[-1]
+            for ev in events:
+                if isinstance(ev, dict):
+                    self.death_tracker.record_from_event(ev)
 
             raw_status = await _maybe_await(
                 self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE)
@@ -304,29 +311,18 @@ class PlayerLoop:
                 prompt = build_turn_prompt(turn, status, chat_lines)
             session_id = await self._ensure_session()
             msg = types.Content(role="user", parts=[types.Part(text=prompt)])
-            reply_parts: list[str] = []
-            try:
-                async for event in self.runner.run_async(
-                    user_id=self.role.bot,
-                    session_id=session_id,
-                    new_message=msg,
-                    run_config=RunConfig(max_llm_calls=self.max_llm_calls),
-                ):
-                    if event.is_final_response() and event.content and event.content.parts:
-                        reply_parts.extend(p.text or "" for p in event.content.parts)
-            except LlmCallsLimitExceededError:
-                if self.logger is not None:
-                    self.logger.log(
-                        "recovery",
-                        player=self.role.bot,
-                        reason="max_llm_calls",
-                        action="turn_ended",
-                        limit=self.max_llm_calls,
-                    )
-            return "".join(reply_parts).strip()
+            return await run_bounded_turn(
+                self.runner,
+                user_id=self.role.bot,
+                session_id=session_id,
+                new_message=msg,
+                run_config=RunConfig(max_llm_calls=self.max_llm_calls),
+                logger=self.logger,
+                agent=self.role.bot,
+            )
         except Exception as exc:
             if self.on_session_error is not None and await _maybe_await(self.on_session_error(exc)):
-                return ""
+                return False
             raise
 
     async def run(self, max_turns: int | None = None) -> int:
@@ -342,6 +338,8 @@ class PlayerLoop:
                 )
                 for task in pending:
                     task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
                 if self.stop_event.is_set():
                     break
             turns += 1
