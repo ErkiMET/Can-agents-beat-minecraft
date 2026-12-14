@@ -45,6 +45,34 @@ def _extract_token_counts(result: Any) -> dict[str, int]:
     }
 
 
+_TINY_OUTPUT_TOKENS = 5
+_PREVIEW_CHARS = 80
+
+
+def _extract_response_preview(result: Any) -> dict[str, str]:
+    """Describe what a near-empty response contained, so empty tool calls and stop tokens differ."""
+    items = result if isinstance(result, (list, tuple)) else (result,)
+    reasons: list[str] = []
+    pieces: list[str] = []
+    for item in items:
+        reason = getattr(item, "finish_reason", None)
+        if reason is not None:
+            reasons.append(str(getattr(reason, "name", reason)))
+        for part in getattr(getattr(item, "content", None), "parts", None) or []:
+            call = getattr(part, "function_call", None)
+            if call is not None:
+                pieces.append(f"call:{call.name}")
+            elif getattr(part, "text", None):
+                pieces.append(repr(part.text))
+        error = getattr(item, "error_code", None)
+        if error:
+            pieces.append(f"error:{error}")
+    return {
+        "finish_reason": ",".join(reasons) or "none",
+        "response_preview": (" ".join(pieces) or "<empty>")[:_PREVIEW_CHARS],
+    }
+
+
 def _is_retryable_error(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return True
@@ -87,7 +115,7 @@ class LlmLimiter:
         ok: bool,
         duration_ms: float,
         error: str | None = None,
-        tokens: dict[str, int] | None = None,
+        tokens: dict[str, Any] | None = None,
     ) -> None:
         if self.logger is None:
             return
@@ -112,12 +140,15 @@ class LlmLimiter:
                 async with self.semaphore:
                     result = await fn()
                 self._first_failure_at = None
+                tokens = _extract_token_counts(result)
+                if tokens and tokens["output_tokens"] <= _TINY_OUTPUT_TOKENS:
+                    tokens = {**tokens, **_extract_response_preview(result)}
                 self._log_call(
                     agent,
                     attempt,
                     True,
                     (self.clock_fn() - start) * 1000.0,
-                    tokens=_extract_token_counts(result),
+                    tokens=tokens,
                 )
                 return result
             except Exception as exc:

@@ -211,3 +211,39 @@ def test_llm_limiter_logs_token_counts_from_usage_metadata(tmp_path: Path):
     assert llm_calls[0]["input_tokens"] == 120
     assert llm_calls[0]["output_tokens"] == 35
     assert llm_calls[0]["total_tokens"] == 155
+
+
+def _log_one_response(tmp_path: Path, resp, output_tokens: int) -> dict:
+    logger = RunLogger(tmp_path / "run.jsonl")
+    limiter = LlmLimiter(logger=logger)
+    resp.usage_metadata = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=21000,
+        candidates_token_count=output_tokens,
+        total_token_count=21000 + output_tokens,
+    )
+    wrapped = limiter.wrap_llm(FakeLlm(responses=[resp]), agent="Fireboy")
+
+    async def _invoke() -> None:
+        async for _ in wrapped.generate_content_async(LlmRequest(contents=[])):
+            pass
+
+    asyncio.run(_invoke())
+    logger.close()
+    (record,) = _read_records(tmp_path, "llm_call")
+    return record
+
+
+def test_llm_limiter_logs_response_preview_for_near_empty_output(tmp_path: Path):
+    record = _log_one_response(tmp_path, FakeLlm.text_response("</s>"), output_tokens=2)
+
+    assert record["finish_reason"] == "none"
+    assert record["response_preview"] == "'</s>'"
+
+
+def test_llm_limiter_omits_response_preview_for_normal_output(tmp_path: Path):
+    record = _log_one_response(
+        tmp_path, FakeLlm.text_response("a normal reply"), output_tokens=35
+    )
+
+    assert "response_preview" not in record
+    assert "finish_reason" not in record
