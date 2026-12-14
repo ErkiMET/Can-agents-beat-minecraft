@@ -11,10 +11,8 @@ from google.adk.models._malformed_function_calls import report_malformed_functio
 from google.genai import types
 from pydantic import Field, PrivateAttr
 
-from mcteam.guards import INFO_TOOLS
+from mcteam.guards import NON_FOREGROUND_TOOLS
 from mcteam.roles import Role
-
-NON_FOREGROUND_TOOLS = INFO_TOOLS | frozenset({"cancel_foreground_action"})
 
 
 class FakeLlm(BaseLlm):
