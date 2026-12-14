@@ -1,6 +1,6 @@
 # Handoff
 
-Updated 2026-12-15. `main` at `53fea61`, 286 tests pass, `ruff check` clean.
+Updated 2026-12-15. `main` at `c87042d`, 286 tests pass, `ruff check` clean.
 
 ## Done
 - Sections 3, 4 and 5 (except 5.7) ticked in `tasks.md`; #44 (launcher, run summary, live view, dry run) and #46 (admin supervisor, task 4.4) merged to `main`.
@@ -10,6 +10,7 @@ Updated 2026-12-15. `main` at `53fea61`, 286 tests pass, `ruff check` clean.
 - Player-loop follow-ups merged (#50): `state` kept when unwrapping action envelopes, `RESULT_NOT_RETRIEVED` matched on `code` only, `NON_FOREGROUND_TOOLS` shared from `guards.py`. Two ruff errors fixed (#53).
 - 6.4-6.6 merged (#56, #57): `optimizer.py` runs a SIM round after every SIM-on run (grade, Proposer, validator, Selector, apply to `memory/harness.json`, `sim` log record). `run_start` snapshots SIM and harness, and `--sim off` is a baseline. Tested with fakes only.
 - 9.1-9.3, 9.7 (README "Try it offline", checked on a fresh clone), 5.7 (`docs/run-log.md`, test lists every record type) and 2.6 (README server prep, `.env.example` vars; `prepare-world` verified on a fresh clone, #64) merged.
+- 9.5 merged (#66): `scripts/check_supervisor.py` kicks one bot over RCON on a live server and checks that only it pauses and resumes (no Lehmus needed).
 - Dry run (`run --dry-run --minutes 1`) passes: 7 agents, exit 0, `run.jsonl` with summary.
 
 ## Open caveats
