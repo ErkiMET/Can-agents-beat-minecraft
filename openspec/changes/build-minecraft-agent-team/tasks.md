@@ -184,7 +184,7 @@
 - [ ] 8.2 **[won't do unless time allows]** Implement the map server and page: an SSE stream of `run.jsonl`, one canvas per dimension, markers, trails, explored shading, death and ladder markers, and an intent/chat/whisper feed. It binds to 127.0.0.1 unless LAN is configured. Verify during a run that a bot's movement appears within a few seconds, and that a dimension change moves its marker to the other map.
 - [ ] 8.3 **[won't do unless time allows]** Add replay of a finished run with a time slider, and verify on a recorded run that the trails, deaths and ladder steps match the log and that the slider shows positions at the chosen time
 - [ ] 8.4 **[won't do unless time allows]** Put whitelisted operator accounts into spectator mode over RCON when they join (never as ops), and exclude non-bot names from ladder, death and chat metrics. Verify in-game that an operator lands in spectator mode and can follow a bot by clicking it, that a non-whitelisted name is refused, and that the operator's advancement does not mark a ladder step.
-- [ ] 8.5 Check that no agent tool list, prompt or harness contains map data or a map URL, and verify with a test over the built agent definitions
+- [ ] 8.5 Check that no agent tool list, prompt or harness contains map data or a map URL (including at launcher startup before running agents, decision 11), and verify with a test over the real built player, admin, Proposer and Selector agent definitions and `memory/harness.json`
 - [ ] 8.6 **[won't do unless time allows]** Document in README.md how to open the map and join as a spectator: follow a bot by clicking it or with the teleport menu, no `/spectate`. Verify by following the steps during a smoke run.
 
 ## 9. Context, resilience and offline check
