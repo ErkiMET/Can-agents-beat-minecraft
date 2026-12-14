@@ -4,7 +4,16 @@ from pathlib import Path
 import pytest
 
 from mcteam.config import load_env
-from mcteam.roles import BOTS, COMMON, END_GAME, EXCLUDED, POOL, PORTAL_ENTRY, check_bot_names, load_roles
+from mcteam.roles import (
+    BOTS,
+    COMMON,
+    END_GAME,
+    EXCLUDED,
+    POOL,
+    PORTAL_ENTRY,
+    check_bot_names,
+    load_roles,
+)
 
 ROOT = Path(__file__).parent.parent
 HOST_TOOLS = {l for l in (ROOT / "tests/host_tools.txt").read_text().splitlines() if l and not l.startswith("#")}
