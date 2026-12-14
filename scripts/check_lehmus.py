@@ -71,8 +71,11 @@ async def check_mcp(model) -> bool:
     # shortcut: patches the SDK default, move into the player toolset factory in task 3.2.
     streamable_http.streamable_http_client.__wrapped__.__kwdefaults__["max_sse_event_size"] = None
     url = os.environ.get("MCP_URL", "http://127.0.0.1:25575/mcp")
-    with urllib.request.urlopen(url.removesuffix("/mcp") + "/health", timeout=5) as r:
-        pos = json.load(r)["minecraft"]["position"]
+    def read_position():
+        with urllib.request.urlopen(url.removesuffix("/mcp") + "/health", timeout=5) as r:
+            return json.load(r)["minecraft"]["position"]
+
+    pos = await asyncio.to_thread(read_position)
     seen = []  # what ADK hands the model as the tool result
 
     def capture(tool, args, tool_context, tool_response):
