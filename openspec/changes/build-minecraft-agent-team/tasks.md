@@ -200,7 +200,7 @@
 - [x] 9.2 Add death notices, from the bot's event feed or the log watcher, to the dying player's next status line. Verify with a test that the next turn after a sample death mentions the death and cause.
 - [x] 9.3 Implement the shared LLM concurrency semaphore and retry with exponential backoff for timeouts, 429 and 5xx, and the `llm_unavailable` end condition, and verify with a fake model that fails N times then succeeds, and with one that never succeeds
 - [x] 9.4 Turn malformed tool-call arguments and unknown tool names into error results instead of exceptions, and verify with unit tests using `FakeLlm`
-- [ ] 9.5 Implement the host and bot supervisor:
+- [x] 9.5 Implement the host and bot supervisor:
   - polls `/health` and detects kicks and leaves
   - pauses the player
   - reconnects, or restarts the host with the same `--data-root`
