@@ -1,7 +1,7 @@
 """Task 4.4 live test run: an off-role farmer gets exactly one corrective whisper per cool-down.
 
 Resets `server/`, starts the server and the Portal-Nether bot's host, then feeds the admin
-(live Lehmus model, same prompts as the launcher) a stream of Fireboy farming intents, as if
+(live Lehmus model, the launcher's own admin callbacks) a stream of Fireboy farming intents, as if
 the player had been told to farm. Over several reviews inside one cool-down window, Fireboy's
 `read_recent_events` must show exactly one whisper from `Rcon`.
 
@@ -14,6 +14,7 @@ Needs `.env` (Lehmus credentials), University network/VPN, `bun`, and `prepare-w
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import sys
 import tempfile
@@ -28,11 +29,10 @@ from mcp.client import streamable_http
 from mcteam.admin import (
     AdminSupervisor,
     DriftTracker,
-    IntentClassificationBatch,
     build_admin_instructions,
 )
 from mcteam.config import load_env
-from mcteam.launcher import _ask_single_turn, _make_live_llm, _parse_admin_batch
+from mcteam.launcher import _make_live_llm, make_admin_callbacks
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, load_roles
 from mcteam.runtime import HostManager, ServerManager, check_no_orphans
@@ -51,7 +51,7 @@ FARMING = [
 ]
 
 
-def _events(result: Any) -> list[dict[str, Any]]:
+def _extract_events(result: Any) -> list[dict[str, Any]]:
     payload: Any = getattr(result, "structured_content", None)
     if payload is None:
         payload = json.loads(next(b.text for b in result.content if isinstance(getattr(b, "text", None), str)))
@@ -62,21 +62,7 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
     env = load_env()
     agent = LlmAgent(name="Admin", model=_make_live_llm(env, 0.2), instruction=build_admin_instructions())
 
-    async def classify(intents: list[dict[str, Any]], chat: list[str], statuses: dict[str, Any]) -> IntentClassificationBatch:
-        prompt = json.dumps({"intents": intents, "chat": chat, "statuses": statuses}, default=str)
-        reply = await _ask_single_turn(
-            agent, 'Label each intent as JSON {"labels": [{"player", "label", "team_request"}]}:\n' + prompt
-        )
-        batch = _parse_admin_batch(reply)
-        print(f"labels: {[(lbl.player, lbl.label) for lbl in batch.labels]}")
-        return batch
-
-    async def write(player: str, role: str) -> str:
-        reply = await _ask_single_turn(
-            agent,
-            f"Write a short one-line whisper (<=200 chars, no leading /) reminding {player} to stay on their {role} role.",
-        )
-        return " ".join(reply.split()).lstrip("/")[:200] or f"Please stay on your {role} role."
+    classify, write = make_admin_callbacks(agent)
 
     logger = RunLogger(log_dir / "run.jsonl")
     admin = AdminSupervisor(
@@ -90,7 +76,7 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
         cadence_s=CADENCE_S,
         cooldown_s=COOLDOWN_S,
     )
-    queue = iter(FARMING)
+    queue = itertools.cycle(FARMING)
 
     async with (
         streamable_http.streamable_http_client(f"http://127.0.0.1:{port}/mcp", max_sse_event_size=None) as (r, w),
@@ -101,11 +87,18 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
         await session.call_tool("read_recent_events", args)  # drain join events
         await admin.run(lambda: [{"player": BOT, "rationale": next(queue)}], max_reviews=REVIEWS)
         await asyncio.sleep(2.0)
-        events = _events(await session.call_tool("read_recent_events", args))
+        events = _extract_events(await session.call_tool("read_recent_events", args))
     logger.close()
+    for record in map(json.loads, (log_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()):
+        if record["type"] == "drift":
+            print(f"drift: labels={record['labels']} cooldown={record['cooldown_active']} triggered={record['triggered']}")
 
     payloads = [e.get("payload") or e for e in events]  # fields sit under `payload` in this host's JSON mode
-    whispers = [p for p in payloads if p.get("channel") == "whisper" and p.get("username") == "Rcon"]
+    whispers = [
+        p
+        for p in payloads
+        if p.get("channel") == "whisper" and p.get("username") == "Rcon" and p.get("direction") == "incoming"
+    ]
     print(f"whispers received by {BOT}: {json.dumps(whispers, indent=2)}")
     if len(whispers) == 1:
         print(f"PASS: {BOT} received exactly one corrective whisper in {REVIEWS} reviews within the cool-down.")

@@ -315,7 +315,7 @@ def test_drift_tracker_labelled_sequences(labels, requests, expected) -> None:
     assert tracker.should_correct("Fireboy") is expected
 
 
-def test_test_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_path: Path) -> None:
+def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_path: Path) -> None:
     log_path = tmp_path / "run.jsonl"
     logger = RunLogger(log_path)
     rcon_calls: list[str] = []
@@ -354,7 +354,17 @@ def test_test_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_path
     asyncio.run(supervisor.run(farming, max_reviews=1))  # t=180: cool-down passed
     assert len(rcon_calls) == 2
     logger.close()
-    assert not [r for r in _read_jsonl(log_path) if r["type"] == "refusal"]
+    records = _read_jsonl(log_path)
+    assert not [r for r in records if r["type"] == "refusal"]
+    # the cool-down decision is logged on the drift record itself
+    assert [(r["cooldown_active"], r["triggered"]) for r in records if r["type"] == "drift"] == [
+        (False, False),
+        (False, True),
+        (True, False),
+        (True, False),
+        (True, False),
+        (False, True),
+    ]
 
 
 def test_sync_review_once_also_skips_writer_during_cooldown(tmp_path: Path) -> None:
@@ -384,4 +394,6 @@ def test_batch_accepts_null_team_request_from_model() -> None:
 
 
 def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
-    assert "farming" in build_admin_instructions()
+    assert "Gathering or farming food, or any other work that belongs to another role, is `off_role`" in (
+        build_admin_instructions().replace("\n", " ")
+    )

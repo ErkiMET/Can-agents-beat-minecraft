@@ -60,6 +60,12 @@ def build_admin_instructions() -> str:
     )
 
 
+def cooldown_active(last_whisper: dict[str, float], player: str, now: float, cooldown_s: float) -> bool:
+    """True while `player` was whispered less than `cooldown_s` ago."""
+    prev = last_whisper.get(player)
+    return prev is not None and now - prev < cooldown_s
+
+
 class DriftTracker:
     """Sliding-window drift detector: >= M of last N intents off_role and no team request."""
 
@@ -82,12 +88,13 @@ class DriftTracker:
         player: str,
         *,
         has_team_request: bool = False,
+        cooldown_active: bool = False,
         logger: RunLogger | None = None,
     ) -> bool:
         window = self._windows.get(player, deque())
         off_role_count = sum(1 for lbl, _ in window if lbl == "off_role")
         any_request = has_team_request or any(req for _, req in window)
-        triggered = off_role_count >= self.threshold_m and not any_request
+        triggered = off_role_count >= self.threshold_m and not any_request and not cooldown_active
         if logger is not None:
             logger.log(
                 "drift",
@@ -97,6 +104,7 @@ class DriftTracker:
                 window_n=self.window_n,
                 threshold_m=self.threshold_m,
                 team_request=any_request,
+                cooldown_active=cooldown_active,
                 triggered=triggered,
             )
         return triggered
@@ -161,8 +169,7 @@ def make_admin_tools(
             return _refuse(player, text, "too_long")
 
         now = clock()
-        prev = last_whisper.get(player)
-        if prev is not None and (now - prev) < cooldown_s:
+        if cooldown_active(last_whisper, player, now, cooldown_s):
             return _refuse(player, text, "cooldown")
 
         rcon_send(f"msg {player} {text}")
@@ -216,10 +223,8 @@ class AdminSupervisor:
 
     def _due(self, player: str) -> bool:
         """Code-side gate: drift threshold met and the player's cool-down has passed."""
-        if not self.tracker.should_correct(player, logger=self.logger):
-            return False
-        prev = self._last_whisper.get(player)
-        return prev is None or self.clock() - prev >= self.cooldown_s
+        waiting = cooldown_active(self._last_whisper, player, self.clock(), self.cooldown_s)
+        return self.tracker.should_correct(player, cooldown_active=waiting, logger=self.logger)
 
     def _apply_review_batch(self, raw_batch: Any) -> list[str]:
         items = raw_batch.labels if isinstance(raw_batch, IntentClassificationBatch) else raw_batch

@@ -10,7 +10,7 @@ import signal
 import threading
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -273,6 +273,42 @@ def _parse_admin_batch(raw_text: str) -> IntentClassificationBatch:
         except Exception:  # noqa: BLE001
             return IntentClassificationBatch(labels=[])
     return IntentClassificationBatch(labels=[])
+
+
+def make_admin_callbacks(
+    admin_agent: LlmAgent,
+) -> tuple[
+    Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Awaitable[IntentClassificationBatch]],
+    Callable[[str, str], Awaitable[str]],
+]:
+    """The admin model's two jobs: one batched labelling call, and writing a correction."""
+
+    async def classify(
+        intents: list[dict[str, Any]],
+        chat_lines: list[str],
+        statuses: dict[str, Any],
+    ) -> IntentClassificationBatch:
+        prompt = json.dumps(
+            {"intents": intents, "chat": chat_lines, "statuses": statuses},
+            ensure_ascii=False,
+            default=str,
+        )
+        reply = await _ask_single_turn(
+            admin_agent,
+            "Label each intent as JSON {\"labels\": [{\"player\", \"label\", \"team_request\"}]}:\n" + prompt,
+        )
+        return _parse_admin_batch(reply)
+
+    async def write_correction(player: str, role_name: str) -> str:
+        reply = await _ask_single_turn(
+            admin_agent,
+            f"Write a short one-line whisper (<=200 chars, no leading /) reminding {player} to stay on "
+            f"their {role_name} role and naming its immediate role objective.",
+        )
+        cleaned = " ".join(reply.split()).lstrip("/")[:200]
+        return cleaned or f"Please stay on your {role_name} role."
+
+    return classify, write_correction
 
 
 def _dispatch_server_events(
@@ -601,30 +637,7 @@ async def run_team(
             server.rcon if server is not None else (lambda _cmd: "")
         )
 
-        async def _admin_classify(
-            intents: list[dict[str, Any]],
-            chat_lines: list[str],
-            statuses: dict[str, Any],
-        ) -> IntentClassificationBatch:
-            prompt = json.dumps(
-                {"intents": intents, "chat": chat_lines, "statuses": statuses},
-                ensure_ascii=False,
-                default=str,
-            )
-            reply = await _ask_single_turn(
-                admin_agent,
-                "Label each intent as JSON {\"labels\": [{\"player\", \"label\", \"team_request\"}]}:\n" + prompt,
-            )
-            return _parse_admin_batch(reply)
-
-        async def _admin_write_correction(player: str, role_name: str) -> str:
-            reply = await _ask_single_turn(
-                admin_agent,
-                f"Write a short one-line whisper (<=200 chars, no leading /) reminding {player} to stay on their {role_name} role.",
-            )
-            cleaned = " ".join(reply.split()).lstrip("/")[:200]
-            return cleaned or f"Please stay on your {role_name} role."
-
+        _admin_classify, _admin_write_correction = make_admin_callbacks(admin_agent)
         admin = AdminSupervisor(
             status_cache=status_cache,
             watcher=watcher,
