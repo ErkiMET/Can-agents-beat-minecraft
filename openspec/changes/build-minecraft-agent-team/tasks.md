@@ -104,12 +104,12 @@
   - `whisper`, with Python validation first: a teammate name, one line, at most 200 characters, no leading `/`, and the cool-down. It then sends exactly `msg <player> <text>` over RCON, or calls the fallback bot.
 
   Verify with unit tests for every refusal rule and that no other RCON command can be sent, and with a test that the admin's tools open no connection to any player host.
-- [ ] 4.4 Write the admin instructions (role table with bot names, intent labels `in_role`/`off_role`/`detour` as structured output from one batched call per review, restate the role only). Also write the code-side drift window, starting strict (for example M = 5 of N = 6, no teammate request, cool-down; design decision 7), and the review loop on a fixed cadence. Verify with unit tests that the threshold decides correctly on labelled intent sequences, and in a test run that a player told to farm off-role receives exactly one corrective whisper within the cool-down window.
+- [x] 4.4 Write the admin instructions (role table with bot names, intent labels `in_role`/`off_role`/`detour` as structured output from one batched call per review, restate the role only). Also write the code-side drift window, starting strict (for example M = 5 of N = 6, no teammate request, cool-down; design decision 7), and the review loop on a fixed cadence. Verify with unit tests that the threshold decides correctly on labelled intent sequences, and in a test run that a player told to farm off-role receives exactly one corrective whisper within the cool-down window.
 
 ## 5. Run logging and verification
 
 - [x] 5.1 Implement the JSONL run logger with record types from design decision 10 and the redaction filter, and verify with a test that a record containing the API key, the RCON password or an `Authorization` header is written redacted
-- [ ] 5.2 Wire intents (rationales), tool calls and results, refusals, chat and whispers from groups 3 and 4 into the logger, and verify that a short run's log links every action to its intent
+- [x] 5.2 Wire intents (rationales), tool calls and results, refusals, chat and whispers from groups 3 and 4 into the logger, and verify that a short run's log links every action to its intent
 - [x] 5.3 Implement the server log watcher (advancements, deaths with cause, chat), and verify with a test against a sample `latest.log` excerpt
 - [x] 5.4 Implement ladder tracking per the evidence table in design decision 9:
   - advancements
@@ -126,8 +126,8 @@
   - "Free the End" marks the game as beaten
   - a zero crystal count with no bot near (0, 0) does not mark step 12
   - a zero count after an earlier count of 3, with a bot within 64 blocks of (0, 0), does
-- [ ] 5.5 Implement the run summary: all fields from the run-logging spec, including `end_reason` as one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`, LLM usage per agent, and disconnects and restarts. Verify that Ctrl-C during a run still produces a summary marked `interrupted`.
-- [ ] 5.6 Implement the live view: a colourised terminal tail of `run.jsonl`, with per-agent labels showing bot name and role. Verify that new events appear within a few seconds during a run.
+- [x] 5.5 Implement the run summary: all fields from the run-logging spec, including `end_reason` as one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`, LLM usage per agent, and disconnects and restarts. Verify that Ctrl-C during a run still produces a summary marked `interrupted`.
+- [x] 5.6 Implement the live view: a colourised terminal tail of `run.jsonl`, with per-agent labels showing bot name and role. Verify that new events appear within a few seconds during a run.
 - [ ] 5.7 Document the log schema in `docs/run-log.md`, and verify that every record type the logger emits is listed
 
 ## 6. SIM memory
@@ -142,7 +142,7 @@
 
 ## 7. Integration and first runs
 
-- [ ] 7.1 Implement the single launcher `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, with `--minutes` defaulting to 30. Follow the sequence, end conditions and teardown from design decisions 11 and 15. Verify that a full start → Ctrl-C leaves no orphan Java, Bun or Node processes, and that a 2-minute time-box ends the run with end reason `time_box`.
+- [x] 7.1 Implement the single launcher `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, with `--minutes` defaulting to 30. Follow the sequence, end conditions and teardown from design decisions 11 and 15. Verify that a full start → Ctrl-C leaves no orphan Java, Bun or Node processes, and that a 2-minute time-box ends the run with end reason `time_box`.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:
@@ -209,7 +209,7 @@
   - writes `recovery` records
 
   Verify in-game that kicking one bot over RCON pauses only that player and that it resumes after reconnecting, and with a test that a session error triggers a toolset reconnect.
-- [ ] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` (plus `uv run ruff check` and `uv run ty check`) passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
+- [x] 9.6 Implement the fake toolset (Python function tools with the real tool names and canned results; design decision 16), `FakeLlm` and the `--dry-run` mode. Verify on a clean checkout without VPN or a Minecraft server that `uv run pytest` (plus `uv run ruff check` and `uv run ty check`) passes and that `uv run python -m mcteam run --dry-run --minutes 1` writes a run log and summary.
 - [ ] 9.7 Put the offline test and dry-run commands at the top of README.md, and verify by following them on a clean checkout
 
 ## Workflow follow-up

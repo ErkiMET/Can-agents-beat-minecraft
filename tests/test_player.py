@@ -208,7 +208,8 @@ def test_create_player_agent_wires_role_tools_guards_and_callbacks(tmp_path: Pat
     assert agent.tools == tools
     assert agent.before_model_callback is before_model
     assert agent.after_model_callback is guards.after_model_callback
-    assert agent.on_tool_error_callback is guards.on_tool_error_callback
+    assert isinstance(agent.on_tool_error_callback, list)
+    assert guards.on_tool_error_callback in agent.on_tool_error_callback
     assert isinstance(agent.before_tool_callback, list)
     assert guards.before_tool_callback in agent.before_tool_callback
 
@@ -578,3 +579,113 @@ def test_player_loop_handles_session_error_via_callback(tmp_path: Path):
         asyncio.run(loop.run_turn(2))
     assert asyncio.run(loop.run_turn(3)) is True
     logger.close()
+
+
+def test_player_actions_log_linked_intent_tool_call_and_tool_result(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    captured_intents: list[dict[str, Any]] = []
+    guards = make_player_guards(role, logger, on_intent=captured_intents.append)
+    state: dict[str, Any] = {"pending_tools": {"collect_block"}}
+    tools = make_fake_toolset(role, state=state)
+    llm = FakeLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "oak_log", "rationale": "Chop oak log"}),
+            FakeLlm.tool_call_response("navigate", {"rationale": "Try moving while pending"}),
+            FakeLlm.tool_call_response("wait_for_action", {"rationale": "Wait for pending chop"}),
+            FakeLlm.tool_call_response("collect_block", {"rationale": ""}),
+            FakeLlm.text_response("Done."),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=tools, guards=guards)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        logger=logger,
+    )
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    intents = [r for r in records if r["type"] == "intent"]
+    tool_calls = [r for r in records if r["type"] == "tool_call"]
+    tool_results = [r for r in records if r["type"] == "tool_result"]
+    refusals = [r for r in records if r["type"] == "refusal"]
+
+    assert len(intents) == 3
+    assert len(captured_intents) == 3
+    assert len(tool_calls) == 3
+    assert len(tool_results) == 3
+    assert len(refusals) == 1
+
+    intent_by_id = {r["call_id"]: r for r in intents}
+    assert all(cid for cid in intent_by_id)
+    for tc in tool_calls:
+        assert tc["call_id"] in intent_by_id
+        assert tc["player"] == role.bot
+        assert tc["tool"] == intent_by_id[tc["call_id"]]["tool"]
+        assert isinstance(tc["args"], dict)
+    for tr in tool_results:
+        assert tr["call_id"] in intent_by_id
+        assert tr["player"] == role.bot
+        assert tr["tool"] == intent_by_id[tr["call_id"]]["tool"]
+
+    nav_result = next(r for r in tool_results if r["tool"] == "navigate")
+    assert nav_result.get("error") == "RESULT_NOT_RETRIEVED"
+
+
+def test_player_tool_exception_still_logs_linked_tool_result(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+
+    def collect_block(block: str = "", rationale: str = "") -> dict[str, Any]:
+        raise RuntimeError("mineflayer exploded")
+
+    llm = FakeLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "oak_log", "rationale": "Try chopping oak"}),
+            FakeLlm.text_response("Recovered from error."),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=[collect_block], guards=guards)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    loop = PlayerLoop(role=role, agent=agent, read_recent_events=read_events, view_status=read_status, logger=logger)
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    tool_calls = [r for r in records if r["type"] == "tool_call"]
+    tool_results = [r for r in records if r["type"] == "tool_result"]
+    refusals = [r for r in records if r["type"] == "refusal"]
+    assert len(tool_calls) == 1
+    assert len(tool_results) == 1
+    assert len(refusals) == 0
+    assert tool_results[0]["call_id"] == tool_calls[0]["call_id"]
+    assert "mineflayer exploded" in tool_results[0]["error"]
+
+
+def test_extract_tool_error_prefers_inner_code_over_mcp_is_error():
+    from mcteam.player import _extract_tool_error
+
+    mcp_err = {
+        "isError": True,
+        "structuredContent": {"ok": False, "code": "BOT_STUCK", "error": "cannot pathfind"},
+    }
+    assert _extract_tool_error(mcp_err) == "BOT_STUCK"
+    assert _extract_tool_error({"isError": True}) == "tool_error"

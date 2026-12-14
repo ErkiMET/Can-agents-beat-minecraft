@@ -8,9 +8,12 @@ import re
 import socket
 from pathlib import Path
 
+import pytest
+
 from mcteam.admin import (
     AdminSupervisor,
     DriftTracker,
+    IntentClassificationBatch,
     build_admin_instructions,
     make_admin_tools,
 )
@@ -289,3 +292,114 @@ def test_review_once_with_no_intents_does_not_consume_unread_chat(tmp_path: Path
     assert supervisor.review_once([]) == []
     supervisor.review_once([{"player": "Fireboy", "rationale": "mining netherrack"}])
     assert seen_chat == [["<Gunther (Gatherer)> need iron"]]
+
+
+@pytest.mark.parametrize(
+    ("labels", "requests", "expected"),
+    [
+        (["off_role"] * 5, [False] * 5, True),  # exactly M in a part-filled window
+        (["off_role"] * 4 + ["in_role"], [False] * 5, False),  # one short of M
+        (["off_role"] * 6, [False] * 6, True),
+        # an old off_role slides out of the N=6 window, leaving 4 of 6
+        (["off_role", "in_role", "in_role"] + ["off_role"] * 4, [False] * 7, False),
+        # a teammate request slides out of the window, so the correction is allowed again
+        (["off_role"] * 7, [True] + [False] * 6, True),
+        (["off_role"] * 5 + ["detour"], [False] * 6, True),
+        (["detour"] * 2 + ["off_role"] * 4, [False] * 6, False),
+    ],
+)
+def test_drift_tracker_labelled_sequences(labels, requests, expected) -> None:
+    tracker = DriftTracker(window_n=6, threshold_m=5)
+    for lbl, req in zip(labels, requests, strict=True):
+        tracker.record("Fireboy", lbl, team_request=req)
+    assert tracker.should_correct("Fireboy") is expected
+
+
+def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_path: Path) -> None:
+    log_path = tmp_path / "run.jsonl"
+    logger = RunLogger(log_path)
+    rcon_calls: list[str] = []
+    writer_calls: list[str] = []
+    now = [0.0]
+
+    def classify(intents, chat_lines, statuses):
+        now[0] += 30.0  # each review is one 30 s cadence step
+        return [{"player": i["player"], "label": "off_role"} for i in intents]
+
+    async def write(player: str, role: str) -> str:
+        writer_calls.append(player)
+        return f"You are {role}: build the nether portal."
+
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=rcon_calls.append,
+        logger=logger,
+        tracker=DriftTracker(window_n=3, threshold_m=2),
+        classifier=classify,
+        correction_writer=write,
+        cadence_s=0.0,
+        cooldown_s=120.0,
+        clock=lambda: now[0],
+    )
+
+    def farming() -> list[dict]:
+        return [{"player": "Fireboy", "rationale": "harvest wheat for bread"}]
+
+    # reviews at t=30..150: threshold first met at t=60, cool-down lasts until t=180
+    asyncio.run(supervisor.run(farming, max_reviews=5))
+    assert rcon_calls == ["msg Fireboy You are Portal-Nether: build the nether portal."]
+    assert writer_calls == ["Fireboy"]
+
+    asyncio.run(supervisor.run(farming, max_reviews=1))  # t=180: cool-down passed
+    assert len(rcon_calls) == 2
+    logger.close()
+    records = _read_jsonl(log_path)
+    assert not [r for r in records if r["type"] == "refusal"]
+    # the cool-down decision is logged on the drift record itself
+    # the window is cleared by the t=60 whisper, so t=180 rests on fresh evidence
+    assert [(r["cooldown_active"], r["threshold_met"], r["triggered"]) for r in records if r["type"] == "drift"] == [
+        (False, False, False),
+        (False, True, True),
+        (True, False, False),
+        (True, True, False),
+        (True, True, False),
+        (False, True, True),
+    ]
+
+
+def test_sync_review_once_also_skips_writer_during_cooldown(tmp_path: Path) -> None:
+    rcon_calls: list[str] = []
+    writer_calls: list[str] = []
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=rcon_calls.append,
+        tracker=DriftTracker(window_n=1, threshold_m=1),
+        classifier=lambda intents, chat, statuses: [{"player": "Gunther", "label": "off_role"}],
+        correction_writer=lambda player, role: writer_calls.append(player) or "Back to gathering.",
+        clock=lambda: 5.0,
+    )
+    intent = [{"player": "Gunther", "rationale": "mine diamonds"}]
+    supervisor.review_once(intent)
+    supervisor.review_once(intent)
+    assert len(rcon_calls) == 1
+    assert writer_calls == ["Gunther"]
+
+
+def test_batch_accepts_null_team_request_from_model() -> None:
+    batch = IntentClassificationBatch.model_validate(
+        {"labels": [{"player": "Fireboy", "label": "off_role", "team_request": None}]}
+    )
+    assert batch.labels[0].team_request is False
+
+
+def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
+    assert "Gathering or farming food, or any other work that belongs to another role, is `off_role`" in (
+        build_admin_instructions().replace("\n", " ")
+    )
+
+
+def test_whisper_refuses_empty_text() -> None:
+    _, _, whisper = make_admin_tools({}, ServerLogWatcher(Path("none.log")), lambda cmd: cmd)
+    assert whisper("Fireboy", "   ")["reason"] == "empty"

@@ -331,6 +331,21 @@ def test_sampler_reuses_discovered_paths_without_reglobbing(tmp_path: Path, monk
     assert calls == 1
 
 
+def test_sampler_resolves_uuid_prefixed_bot_directories(tmp_path: Path):
+    data_root = tmp_path / "data"
+    uid = "2dec19a8-ce68-38e3-8e98-4a284f09b849"
+    _make_bot_db(data_root / "world-1" / "bots" / f"{uid}-208241c41930" / "bot-data.sqlite")
+    log_path = tmp_path / "run.jsonl"
+
+    with RunLogger(log_path) as logger:
+        sampler = PositionSampler(data_root, logger, bot_names={uid: "Gunther"})
+        sampler.sample_once()
+        assert not sampler._needs_discovery()
+
+    pos = [r for r in _read_jsonl(log_path) if r["type"] == "position"]
+    assert [r["player"] for r in pos] == ["Gunther"]
+
+
 def test_check_no_map_leak_passes_for_harness_json():
     harness = json.loads((Path(__file__).resolve().parent.parent / HARNESS).read_text())
     check_no_map_leak(harness)
