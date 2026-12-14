@@ -1,0 +1,64 @@
+# Run log schema
+
+Every run writes `runs/<timestamp>/run.jsonl` (dry runs: `<timestamp>-dry-run`). One JSON object per line, append-only. Every record has:
+
+- `ts`: ISO 8601 UTC, millisecond precision
+- `type`: one of the types below
+
+Secrets (API key, RCON password, Bearer tokens, `Authorization` headers, credential-like keys) are redacted to `[REDACTED]` before writing. The schema is stable: fields are added, never renamed. A record may omit a field that does not apply. Source: `src/mcteam/log.py` (the type list), spec `openspec/changes/build-minecraft-agent-team/specs/run-logging/spec.md`, design decision 10.
+
+`player` is a bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`) and `role` its role (`Gatherer`, `Miner-Smith`, `Portal-Nether`, `Pearls-Navigator`).
+
+### `run_start`
+First record. `model`, `temperature`, `minutes`, `sim_enabled`, `baseline`, `dry_run`, `mine_ai_mcp_commit`, `roles` (per role: `bot`, `port`, `tools`), `harness` (the harness the run started with), `sim` (SIM snapshot, null when SIM is off).
+
+### `intent`
+The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`action` or `info`), `rationale`, `call_id`.
+
+### `tool_call`
+`player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`.
+
+### `tool_result`
+`player`, `role`, `tool`, `call_id`, `result`, and `error` when the call failed. Team-note saves also log `tool_result` with `tool` `team_note_save` and `text`.
+
+### `refusal`
+A call or message the code guards refused. `player`, `role`, `tool`, `reason`, `detail`. Admin whisper refusals use `agent` `Admin`, `tool` `whisper`, `player`, `reason`, `text`.
+
+### `chat`
+Public game chat. `sender`, `text`, `filtered` (true when the sender filter dropped it), and `role` of the sender, `player` and `direction` when seen by a player's loop.
+
+### `whisper`
+An admin whisper that was sent. `agent` (`Admin`), `player`, `text`. A whisper dropped by a player's sender filter also appears here: `player`, `sender`, `direction`, `text`, `filtered` true.
+
+### `game_event`
+Server-side facts. `event` is one of:
+- `advancement`: `player`, `advancement`, `kind`
+- `death`: `player`, `cause`
+- `end_crystals`: `count`
+
+### `ladder`
+A ladder step reached, from server-side evidence. `step`, `name`, `player`, `elapsed_s`, `source`.
+
+### `position`
+Sampler row from a bot's database. `player`, `dimension`, `x`, `y`, `z`, `yaw`, `health`, `food`. When sampling failed: `player`, `skipped` true, `reason`.
+
+### `explored`
+`player`, `dimension`, `chunks`.
+
+### `llm_call`
+One model request. `agent`, `attempt`, `retries`, `ok`, `duration_ms`, token counts when the model reports them, `error` on failure.
+
+### `drift`
+An admin role-drift check. `player`, `labels`, `off_role_count`, `window_n`, `threshold_m`, `team_request`, `cooldown_active`, `threshold_met`, `triggered`.
+
+### `recovery`
+Something failed or was restarted. `player` or `agent`, `reason`, plus one of:
+- `action` (`recovery_failed`, `toolset_reconnected`, host restart) with `error` or `data_root`
+- `error`: a loop crashed (`player_loop_error`, `admin_loop_error`, `poller_error`)
+- `event` `max_llm_calls` with `max_llm_calls`: a turn hit the per-turn model call cap
+
+### `sim`
+The post-run SIM round. `status` (`accepted`, `rejected`, `invalid` or `error`), `reason`, `graded_run`, `edit` (the proposed edit, when it was valid), `proposal` (raw Proposer reply, when invalid), `dry_run`. `error` alone means the round crashed. Absent when SIM is off or the run ended with `llm_unavailable` or `interrupted`.
+
+### `summary`
+Last record. `duration_s`, `end_reason` (`time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`), `sim_enabled`, `baseline`, `ladder` (`max`, `highest_step`, `dragon_beaten`, `steps`, `stats_poll_interval_s`, `unverified_claims`), and counts with `total` plus a breakdown: `deaths` (`by_cause`, `by_player`), `failed_tool_calls` (`by_error`), `refusals` (`by_reason`), `admin_whispers` (`by_player`), `filtered_messages` (`by_sender`), `disconnects` (`by_player`), `host_restarts` (`by_player`). `llm_usage` is per agent: requests, tokens, `mean_latency_ms`, `errors`, `retries`.
