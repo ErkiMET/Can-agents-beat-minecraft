@@ -4,6 +4,18 @@ University of Oulu AI Engineering group project. A team of LLM agents built with
 
 > **Status:** Work in progress. Specs and implementation tasks live in `openspec/changes/build-minecraft-agent-team/`.
 
+## Try it offline
+
+No VPN, API key, Minecraft server or Bun needed, only Python 3.12+ and [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync
+uv run pytest                                      # unit tests
+uv run python -m mcteam run --dry-run --minutes 1  # all 7 agents on a fake model and fake tools
+```
+
+The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.jsonl`, which ends with the run summary.
+
 ## How it works
 
 - **4 Player Agents** with fixed roles: Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`), and Pearls-Navigator (`Vihreakuula`). Each runs on its own `mine-ai-mcp` host, sees only its role's tools, and coordinates solely through public in-game chat.
