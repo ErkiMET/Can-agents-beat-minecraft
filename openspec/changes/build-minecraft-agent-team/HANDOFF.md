@@ -17,12 +17,11 @@ Updated 2026-12-15. `main` at `53fea61`, 286 tests pass, `ruff check` clean.
 - #50's unwrap fix is tested only against fakes. Check one real `collect_block` response (task 3.5 live verification).
 - SIM location regexes reject harmless number lists such as "slots 1, 2, 3". `SimStore.load` raises on a corrupt `sim.json`. `grade_last_accepted` orders runs by run-id string, so ids must sort by time.
 - Proposer/Selector prompts have never run on the real model. Invalid JSON or bad predictions are logged as `invalid` and change nothing. Rejected edits are logged but not stored in SIM.
-- 9.1-9.3 ticked (code and tests verified). 9.5 supervisor is tested, but its in-game kick check is still open. `ty check` shows 4 old errors in `check_lehmus.py` and its test.
+- 9.1-9.3 ticked (code and tests verified). 9.5 verified live with `scripts/check_supervisor.py`: kick pauses only that bot; recovery was a host restart (the bot did not rejoin within the 30 s grace), logged as reason `leave`. `ty check` shows 4 old errors in `check_lehmus.py` and its test.
 - The admin trusts the model's `team_request` flag. Decision 7 suggests a code-side chat check. Not built.
 
 ## Next
 All code-only tasks are done. What is left needs VPN, server and Java:
-- 9.5: in-game kick check (kick one bot over RCON, only that player pauses and resumes).
 - 7.2-7.3: smoke runs (10 min, SIM off, 7 agents), CPU/RAM, player count decision.
 - 7.4-7.6: tuning, experiment series, report inputs. First runs on the real model also test the Proposer/Selector prompts.
 - 8.2-8.4, 8.6 are won't-do-unless-time.
