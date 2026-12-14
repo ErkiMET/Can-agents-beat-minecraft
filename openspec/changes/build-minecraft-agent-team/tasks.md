@@ -65,7 +65,7 @@
   - a harness adding `raw_action`, `read_recent_events` or `set_survival_policy` makes startup refuse
   - every role has the common tools, the portal entry tools and the end-game tools
   - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server` or `Rcon`, not a special-power name, not a Minecraft entity, block or item name)
-- [ ] 3.2 Build player agent creation (`LlmAgent` + `McpToolset` with `tool_filter` + LiteLLM model), and verify that a player started against a live host lists only its role's tools
+- [x] 3.2 Build player agent creation (`LlmAgent` + `McpToolset` with `tool_filter` + LiteLLM model), and verify that a player started against a live host lists only its role's tools
 - [x] 3.3 Implement the role guard `before_tool_callback`. It refuses out-of-role tools, chat starting with `/`, chat over 200 characters, and chat over the per-player rate limit. Verify with unit tests on all four refusal paths using a fake tool context.
 - [x] 3.4 Implement the rationale checks in the `before_tool_callback` (design decision 5):
   - trim the rationale and join line breaks into one line
@@ -75,16 +75,16 @@
   - log the rationale as an `intent` record with `kind` `action` or `info`, linked to its tool call
 
   Verify with unit tests that an empty rationale is refused, that an over-long rationale is refused, that the second game action in one response is refused, and that an intent is never sent to chat.
-- [ ] 3.5 Implement the async action wrapper (automatic `submission_id`, bounded `wait_timeout_ms`, MCP HTTP timeout of 180 s, helpful `RESULT_NOT_RETRIEVED` message), and verify in-game that a long `collect_block` goes pending → `wait_for_action` → settled without errors
+- [x] 3.5 Implement the async action wrapper (automatic `submission_id`, bounded `wait_timeout_ms`, MCP HTTP timeout of 180 s, helpful `RESULT_NOT_RETRIEVED` message), and verify in-game that a long `collect_block` goes pending → `wait_for_action` → settled without errors
 - [x] 3.6 Implement `team_note_save` and `team_note_read` as run-scoped function tools, and verify with a test that notes are shared between two players and empty in a new run
-- [ ] 3.7 Implement the player loop. Each turn it:
+- [x] 3.7 Implement the player loop. Each turn it:
   - calls `read_recent_events` once in JSON mode and calls `view_status`, both with a fixed orchestrator rationale
   - fills the admin's status cache
   - builds the prompt
   - runs the model, which states its intent and makes an action, and handles the result
 
   It stops on a stop signal. Verify that one player alone collects at least 3 logs in a short in-game test.
-- [ ] 3.8 Implement the sender filter as a plain function over the loop's JSON events (design decision 13):
+- [x] 3.8 Implement the sender filter as a plain function over the loop's JSON events (design decision 13):
   - drop `direction: "outgoing"` events
   - keep chat only from the four player bots
   - keep whispers only from `Rcon`, or from the admin bot's name if the fallback is in use
