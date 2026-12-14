@@ -1,6 +1,6 @@
 # Handoff
 
-Updated 2026-12-14. `main` at `4ba39e0`, 285 tests pass, `ruff check` clean.
+Updated 2026-12-14. `main` at `09323d6`, 286 tests pass, `ruff check` clean.
 
 ## Done
 - Sections 3, 4 and 5 (except 5.7) ticked in `tasks.md`; #44 (launcher, run summary, live view, dry run) and #46 (admin supervisor, task 4.4) merged to `main`.
@@ -9,6 +9,7 @@ Updated 2026-12-14. `main` at `4ba39e0`, 285 tests pass, `ruff check` clean.
 - 6.1-6.3a merged (#36): SIM store, edit validator, grading, location-free digest. Review fixes (#51) added `SimStore.grade_last_accepted`, atomic save and truncated-log-line tolerance.
 - Player-loop follow-ups merged (#50): `state` kept when unwrapping action envelopes, `RESULT_NOT_RETRIEVED` matched on `code` only, `NON_FOREGROUND_TOOLS` shared from `guards.py`. Two ruff errors fixed (#53).
 - 6.4-6.6 merged (#56, #57): `optimizer.py` runs a SIM round after every SIM-on run (grade, Proposer, validator, Selector, apply to `memory/harness.json`, `sim` log record). `run_start` snapshots SIM and harness, and `--sim off` is a baseline. Tested with fakes only.
+- 9.1-9.3, 9.7 (README "Try it offline", checked on a fresh clone), 5.7 (`docs/run-log.md`, test lists every record type) and the docs part of 2.6 (README server prep, `.env.example` vars) merged.
 - Dry run (`run --dry-run --minutes 1`) passes: 7 agents, exit 0, `run.jsonl` with summary.
 
 ## Open caveats
@@ -20,8 +21,9 @@ Updated 2026-12-14. `main` at `4ba39e0`, 285 tests pass, `ruff check` clean.
 - The admin trusts the model's `team_request` flag. Decision 7 suggests a code-side chat check. Not built.
 
 ## Next
-- Smoke run (7.2, needs VPN, server and Java), then tuning from its logs. Deadline 18.12.
-- The in-game kick check for 9.5.
-- 2.6: clean-checkout `prepare-world` run, then tick.
-- 7.x: tuning, experiment series.
+All code-only tasks are done. What is left needs VPN, server and Java:
+- 2.6: run `prepare-world` on a clean checkout (needs `ACCEPT_MINECRAFT_EULA=true` and an `RCON_PASSWORD`), then tick.
+- 9.5: in-game kick check (kick one bot over RCON, only that player pauses and resumes).
+- 7.2-7.3: smoke runs (10 min, SIM off, 7 agents), CPU/RAM, player count decision.
+- 7.4-7.6: tuning, experiment series, report inputs. First runs on the real model also test the Proposer/Selector prompts.
 - 8.2-8.4, 8.6 are won't-do-unless-time.
