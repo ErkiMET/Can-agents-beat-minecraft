@@ -22,7 +22,7 @@ Updated 2026-12-14. `main` at `09323d6`, 286 tests pass, `ruff check` clean.
 
 ## Next
 All code-only tasks are done. What is left needs VPN, server and Java:
-- 2.6: run `prepare-world` on a clean checkout (needs `ACCEPT_MINECRAFT_EULA=true` and an `RCON_PASSWORD`), then tick.
+- 2.6 ticked: `prepare-world` verified on a fresh clone (2026-12-15).
 - 9.5: in-game kick check (kick one bot over RCON, only that player pauses and resumes).
 - 7.2-7.3: smoke runs (10 min, SIM off, 7 agents), CPU/RAM, player count decision.
 - 7.4-7.6: tuning, experiment series, report inputs. First runs on the real model also test the Proposer/Selector prompts.

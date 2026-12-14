@@ -54,7 +54,7 @@
 
   Verify by starting 4 hosts with no GitHub access (for example with the network off for this check only) and seeing 4 bots online, and with a test that a clone at the wrong commit is refused.
 - [x] 2.5 Implement `.env` loading with fail-fast on a missing key, and verify with a test that a missing `LEHMUS_API_KEY` stops startup with a message naming the variable
-- [ ] 2.6 Document server preparation and requirements in README.md: Java 21, Bun 1.4+, uv, VPN, plus Node 24.15+ if 1.4 found the host needs it. Use the `uv run` commands. Verify the steps by following them on a clean checkout.
+- [x] 2.6 Document server preparation and requirements in README.md: Java 21, Bun 1.4+, uv, VPN, plus Node 24.15+ if 1.4 found the host needs it. Use the `uv run` commands. Verify the steps by following them on a clean checkout.
 
 ## 3. Player agents
 
