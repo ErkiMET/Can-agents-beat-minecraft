@@ -5,9 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from mcteam.admin import AdminSupervisor
+from mcteam.fakes import FakeLlm
+from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
+from mcteam.player import create_player_agent, make_mcp_toolset
 from mcteam.roles import HARNESS, load_roles
 from mcteam.sampler import PositionSampler, check_no_map_leak
+from mcteam.server_log import ServerLogWatcher
 
 
 def _make_bot_db(
@@ -218,14 +223,52 @@ def test_sampler_logs_skipped_sample_when_db_locked(tmp_path: Path):
     assert sampler.sample_count == 2
 
 
-def test_check_no_map_leak_passes_for_built_roles_and_team_agents():
+def test_check_no_map_leak_passes_for_built_player_and_admin_agents(tmp_path: Path):
     roles = load_roles(Path(__file__).resolve().parent.parent / HARNESS)
-    admin_and_sim = [
-        {"name": "Admin", "instructions": "Watch team chat and whisper corrections.", "tools": ["whisper"]},
-        {"name": "Proposer", "instructions": "Propose one JSON harness edit from the digest.", "tools": []},
-        {"name": "Selector", "instructions": "Accept or reject the proposed harness edit.", "tools": []},
-    ]
-    check_no_map_leak([*roles, *admin_and_sim])
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        player_agents = [
+            create_player_agent(
+                role,
+                model=FakeLlm(),
+                tools=[make_mcp_toolset(role, f"http://127.0.0.1:{role.port}/mcp")],
+                guards=make_player_guards(role, logger),
+            )
+            for role in roles
+        ]
+    admin = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=lambda _: "",
+    )
+    admin_def = {
+        "name": "Admin",
+        "instructions": admin.instructions,
+        "tools": [admin.read_player_status, admin.read_team_chat, admin.whisper],
+    }
+    # Proposer and Selector definitions will be added here once #16 lands.
+    check_no_map_leak([*player_agents, admin_def])
+
+
+def test_check_no_map_leak_rejects_forbidden_tool_in_mcp_toolset(tmp_path: Path):
+    roles = load_roles(Path(__file__).resolve().parent.parent / HARNESS)
+    role = roles[0]
+    toolset = make_mcp_toolset(role, f"http://127.0.0.1:{role.port}/mcp")
+    toolset.tool_filter = [*sorted(role.tools), "query_bot_data"]
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        agent = create_player_agent(role, model=FakeLlm(), tools=[toolset], guards=make_player_guards(role, logger))
+    with pytest.raises(ValueError, match=role.bot):
+        check_no_map_leak([agent])
+
+
+def test_check_no_map_leak_rejects_unfiltered_mcp_toolset(tmp_path: Path):
+    roles = load_roles(Path(__file__).resolve().parent.parent / HARNESS)
+    role = roles[0]
+    toolset = make_mcp_toolset(role, f"http://127.0.0.1:{role.port}/mcp")
+    toolset.tool_filter = None
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        agent = create_player_agent(role, model=FakeLlm(), tools=[toolset], guards=make_player_guards(role, logger))
+    with pytest.raises(ValueError, match="unfiltered toolset"):
+        check_no_map_leak([agent])
 
 
 @pytest.mark.parametrize("bad_tool", ["query_bot_data", "get_map", "position_sampler"])

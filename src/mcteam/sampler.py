@@ -166,13 +166,29 @@ class PositionSampler:
             self._stop_event.wait(self.interval_s)
 
 
-def _extract_agent_fields(agent: Any, index: int) -> tuple[str, str, list[str]]:
+def _tool_names(raw_tools: Iterable[Any]) -> tuple[list[str], list[str]]:
+    names: list[str] = []
+    errors: list[str] = []
+    for t in raw_tools:
+        if isinstance(t, str):
+            names.append(t)
+        elif hasattr(t, "tool_filter"):
+            if isinstance(t.tool_filter, (list, tuple, set, frozenset)):
+                names.extend(str(name) for name in t.tool_filter)
+            else:
+                errors.append(f"unfiltered toolset {type(t).__name__!r}")
+        else:
+            names.append(str(getattr(t, "name", None) or getattr(t, "__name__", t)))
+    return names, errors
+
+
+def _extract_agent_fields(agent: Any, index: int) -> tuple[str, str, list[str], list[str]]:
     get = agent.get if isinstance(agent, Mapping) else lambda key: getattr(agent, key, None)
     name = str(get("name") or get("role") or get("bot") or f"agent-{index}")
     text = str(get("instructions") or get("instruction") or "")
     raw_tools = get("tools") or get("add_tools") or ()
-    tools = [t if isinstance(t, str) else str(getattr(t, "name", t)) for t in raw_tools]
-    return name, text, tools
+    tools, tool_errors = _tool_names(raw_tools)
+    return name, text, tools, tool_errors
 
 
 def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any]) -> None:
@@ -181,7 +197,9 @@ def check_no_map_leak(agent_defs: Iterable[Any] | Mapping[str, Any]) -> None:
     violations: list[str] = []
 
     for i, agent in enumerate(items):
-        name, text, tools = _extract_agent_fields(agent, i)
+        name, text, tools, tool_errors = _extract_agent_fields(agent, i)
+        for err in tool_errors:
+            violations.append(f"{name}: {err}")
         for tool in tools:
             if _FORBIDDEN_TOOL_RE.search(tool):
                 violations.append(f"{name}: forbidden map/sampler tool {tool!r}")
