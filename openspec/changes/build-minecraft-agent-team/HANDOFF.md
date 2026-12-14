@@ -21,7 +21,7 @@ Updated 2026-12-14. `main` at `4ba39e0`, 285 tests pass, `ruff check` clean.
 
 ## Next
 - Smoke run (7.2, needs VPN, server and Java), then tuning from its logs. Deadline 18.12.
-- 9.7 README offline commands, and the in-game kick check for 9.5.
+- The in-game kick check for 9.5.
 - 2.6 and 5.7: README server prep, `docs/run-log.md`.
 - 7.x: tuning, experiment series.
 - 8.2-8.4, 8.6 are won't-do-unless-time.
