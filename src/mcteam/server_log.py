@@ -50,6 +50,7 @@ _DEATH_RE = re.compile(
 )
 
 _CHAT_RE = re.compile(r"^(?:\[Not Secure\] )?<([A-Za-z0-9_]+)> (.*)$")
+_JOIN_RE = re.compile(r"^([A-Za-z0-9_]+) joined the game$")
 _LEAVE_RE = re.compile(r"^([A-Za-z0-9_]+) left the game$")
 _KICK_RE = re.compile(r"^([A-Za-z0-9_]+) lost connection: (.+)$")
 
@@ -89,6 +90,16 @@ class ChatEvent:
 
 
 @dataclass(frozen=True)
+class JoinEvent:
+    """Player join event parsed from latest.log."""
+
+    timestamp: str
+    raw: str
+    player: str
+    type: Literal["join"] = "join"
+
+
+@dataclass(frozen=True)
 class LeaveEvent:
     """Player leave event parsed from latest.log."""
 
@@ -109,7 +120,7 @@ class KickEvent:
     type: Literal["kick"] = "kick"
 
 
-ServerEvent = AdvancementEvent | DeathEvent | ChatEvent | LeaveEvent | KickEvent
+ServerEvent = AdvancementEvent | DeathEvent | ChatEvent | JoinEvent | LeaveEvent | KickEvent
 
 
 def parse_log_line(line: str) -> ServerEvent | None:
@@ -147,6 +158,9 @@ def parse_log_line(line: str) -> ServerEvent | None:
     if chat:
         sender, text = chat.groups()
         return ChatEvent(timestamp=timestamp, raw=stripped, sender=sender, text=text)
+
+    if m_join := _JOIN_RE.match(body):
+        return JoinEvent(timestamp=timestamp, raw=stripped, player=m_join.group(1))
 
     if m_leave := _LEAVE_RE.match(body):
         return LeaveEvent(timestamp=timestamp, raw=stripped, player=m_leave.group(1))

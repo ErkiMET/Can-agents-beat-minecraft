@@ -239,7 +239,12 @@ def _default_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[s
     return subprocess.run(cmd, check=True, text=True, **kwargs)
 
 
-def _default_health_check(url: str) -> bool:
+def health_url(port: int) -> str:
+    """Return the local `/health` URL for a host listening on `port`."""
+    return f"http://127.0.0.1:{port}/health"
+
+
+def default_health_check(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=1.0) as resp:
             return 200 <= resp.status < 300
@@ -257,7 +262,7 @@ class HostManager:
         pinned_commit: str = PINNED_COMMIT,
         runner: Callable[..., Any] = _default_run,
         popen: Callable[..., Any] = subprocess.Popen,
-        health_check: Callable[[str], bool] = _default_health_check,
+        health_check: Callable[[str], bool] = default_health_check,
         startup_timeout: float = 30.0,
         poll_interval: float = 0.2,
         minecraft_port: int = 25565,
@@ -340,7 +345,7 @@ class HostManager:
         self._start_and_wait(bot, port)
 
     def _wait_healthy(self, proc: Any, port: int) -> bool:
-        url = f"http://127.0.0.1:{port}/health"
+        url = health_url(port)
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
             if proc.poll() is not None:
