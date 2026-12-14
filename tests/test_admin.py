@@ -250,3 +250,42 @@ def test_admin_supervisor_batched_review_and_cadence_loop(tmp_path: Path) -> Non
     reviews_done = asyncio.run(supervisor.run(list, max_reviews=2))
     assert reviews_done == 2
     logger.close()
+
+
+def test_read_team_chat_without_logger_filters_non_team_chat(tmp_path: Path) -> None:
+    log_file = tmp_path / "latest.log"
+    log_file.write_text(
+        "[10:00:00] [Server thread/INFO]: <Human> ignore me\n"
+        "[10:00:01] [Server thread/INFO]: <Gunther> got oak logs\n",
+        encoding="utf-8",
+    )
+    _, read_team_chat, _ = make_admin_tools(
+        status_cache={},
+        watcher=ServerLogWatcher(log_file),
+        rcon_send=lambda cmd: "",
+        logger=None,
+    )
+    assert read_team_chat() == ["<Gunther (Gatherer)> got oak logs"]
+
+
+def test_review_once_with_no_intents_does_not_consume_unread_chat(tmp_path: Path) -> None:
+    log_file = tmp_path / "latest.log"
+    log_file.write_text(
+        "[10:00:00] [Server thread/INFO]: <Gunther> need iron\n",
+        encoding="utf-8",
+    )
+    seen_chat: list[list[str]] = []
+
+    def fake_classifier(intents, chat_lines, statuses):
+        seen_chat.append(chat_lines)
+        return [{"player": item["player"], "label": "in_role", "team_request": False} for item in intents]
+
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(log_file),
+        rcon_send=lambda cmd: "",
+        classifier=fake_classifier,
+    )
+    assert supervisor.review_once([]) == []
+    supervisor.review_once([{"player": "Fireboy", "rationale": "mining netherrack"}])
+    assert seen_chat == [["<Gunther (Gatherer)> need iron"]]

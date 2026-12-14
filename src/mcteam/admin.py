@@ -197,10 +197,10 @@ class AdminSupervisor:
 
     def review_once(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run one batched review over new intents and whisper any player meeting drift threshold."""
-        chat_lines = self.read_team_chat()
-        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
         if not intents or self.classifier is None:
             return []
+        chat_lines = self.read_team_chat()
+        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
 
         raw_batch = self.classifier(intents, chat_lines, statuses)
         items = raw_batch.labels if isinstance(raw_batch, IntentClassificationBatch) else raw_batch

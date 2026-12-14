@@ -204,7 +204,7 @@ class ServerLogWatcher:
 
 def read_team_chat(
     watcher: ServerLogWatcher,
-    logger: RunLogger,
+    logger: RunLogger | None = None,
     limit: int = 50,
 ) -> list[str]:
     """Poll watcher and return the newest `limit` team chat lines as `<Bot (Role)> text`.
@@ -218,7 +218,8 @@ def read_team_chat(
             continue
         role = BOT_ROLES.get(event.sender)
         if role is None:
-            logger.log("chat", sender=event.sender, text=event.text, filtered=True)
+            if logger is not None:
+                logger.log("chat", sender=event.sender, text=event.text, filtered=True)
             continue
         kept.append(f"<{event.sender} ({role})> {event.text}")
     skipped = max(len(kept) - max(limit, 0), 0)
