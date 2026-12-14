@@ -138,7 +138,7 @@
 - [x] 6.3a Implement the location-free optimizer digest (design decision 8, step 3), and verify with a test on a recorded log containing positions, notes with coordinates and location chat that none of them appear in the digest
 - [ ] 6.4 Write the Proposer agent (full SIM, digest and harness in; one JSON edit out; paper D.2 guidance in its instructions), and verify on a recorded summary that it cites an existing problem when the same failure recurs
 - [ ] 6.5 Write the Selector agent (accept or reject with a reason), apply accepted edits to `memory/harness.json`, and verify that players in the next run get the edit while their prompt contains no SIM history
-- [ ] 6.6 Add the `--sim off` baseline mode and the per-run SIM and harness snapshot in `run_start`, and verify that a baseline run skips the Proposer and Selector and is marked baseline in the summary
+- [x] 6.6 Add the `--sim off` baseline mode and the per-run SIM and harness snapshot in `run_start`, and verify that a baseline run skips the Proposer and Selector and is marked baseline in the summary
 
 ## 7. Integration and first runs
 
