@@ -111,7 +111,7 @@
 - [x] 5.1 Implement the JSONL run logger with record types from design decision 10 and the redaction filter, and verify with a test that a record containing the API key, the RCON password or an `Authorization` header is written redacted
 - [ ] 5.2 Wire intents (rationales), tool calls and results, refusals, chat and whispers from groups 3 and 4 into the logger, and verify that a short run's log links every action to its intent
 - [x] 5.3 Implement the server log watcher (advancements, deaths with cause, chat), and verify with a test against a sample `latest.log` excerpt
-- [ ] 5.4 Implement ladder tracking per the evidence table in design decision 9:
+- [x] 5.4 Implement ladder tracking per the evidence table in design decision 9:
   - advancements
   - a stats poller with `save-all` and `world/stats/<uuid>.json`
   - the RCON end-crystal count in the End, with the step-12 guards
