@@ -128,7 +128,7 @@
   - a zero count after an earlier count of 3, with a bot within 64 blocks of (0, 0), does
 - [x] 5.5 Implement the run summary: all fields from the run-logging spec, including `end_reason` as one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`, LLM usage per agent, and disconnects and restarts. Verify that Ctrl-C during a run still produces a summary marked `interrupted`.
 - [x] 5.6 Implement the live view: a colourised terminal tail of `run.jsonl`, with per-agent labels showing bot name and role. Verify that new events appear within a few seconds during a run.
-- [ ] 5.7 Document the log schema in `docs/run-log.md`, and verify that every record type the logger emits is listed
+- [x] 5.7 Document the log schema in `docs/run-log.md`, and verify that every record type the logger emits is listed
 
 ## 6. SIM memory
 
