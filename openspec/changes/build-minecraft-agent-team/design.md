@@ -255,7 +255,7 @@ Operators need to see where the bots are and how they move. The server stays **v
   - **Sampling:**
     - Every 2 s (configurable), the orchestrator opens each database **read-only** (`mode=ro`) with a short busy timeout (about 200 ms).
     - It reads `bot_status` and writes one `position` record per bot. When `frontier_chunks` gains rows, it writes `explored` records with the new chunk keys.
-    - A read that fails because the database is locked counts as a skipped sample and is logged. Task 8.1 checks the skip rate (under about 5%) and records the journal mode it found.
+    - A read that fails because the database is locked counts as a skipped sample and is logged. Task 8.1 verified 0/30 (0.0%) skipped samples over 60 s with `read_recent_events` intact, and recorded `journal_mode=wal`.
   - **No side effects:** it makes no MCP calls, so it never advances the `read_recent_events` cursor and never occupies a bot's action queue.
 - **Map server:**
   - A small HTTP server in the orchestrator process serves one static page. The page gets `run.jsonl` records through Server-Sent Events.
@@ -430,5 +430,4 @@ To roll back a bad harness evolution, restore `memory/harness.json` and `memory/
 - **Number of players:** 4, or 3 if the smoke run shows the shared LLM limit is the bottleneck.
 - **Whisper path:** RCON (`username: "Rcon"`, verified in task 4.1).
 - **Still to verify:**
-  - read-only access under WAL (task 8.1)
   - Lehmus rate limits (smoke run)

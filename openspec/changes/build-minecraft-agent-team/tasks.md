@@ -173,7 +173,7 @@
 
 ## 8. World view
 
-- [ ] 8.1 Implement the position sampler:
+- [x] 8.1 Implement the position sampler:
   - finds each host's `bot-data.sqlite` under `--data-root` with a glob
   - opens it read-only with about a 200 ms busy timeout
   - writes `position` records every 2 s and `explored` records for new `frontier_chunks` rows
