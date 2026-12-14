@@ -16,12 +16,12 @@ Updated 2026-12-14. `main` at `4ba39e0`, 285 tests pass, `ruff check` clean.
 - #50's unwrap fix is tested only against fakes. Check one real `collect_block` response (task 3.5 live verification).
 - SIM location regexes reject harmless number lists such as "slots 1, 2, 3". `SimStore.load` raises on a corrupt `sim.json`. `grade_last_accepted` orders runs by run-id string, so ids must sort by time.
 - Proposer/Selector prompts have never run on the real model. Invalid JSON or bad predictions are logged as `invalid` and change nothing. Rejected edits are logged but not stored in SIM.
-- 9.1, 9.3 and 9.5 exist in code (`context.py`, `resilience.py`, `supervisor.py`) but are unticked: check their tests against the task text (300-turn budget, fail-N-times, in-game kick) before ticking. `ty check` shows 4 old errors in `check_lehmus.py` and its test.
+- 9.1-9.3 ticked (code and tests verified). 9.5 supervisor is tested, but its in-game kick check is still open. `ty check` shows 4 old errors in `check_lehmus.py` and its test.
 - The admin trusts the model's `team_request` flag. Decision 7 suggests a code-side chat check. Not built.
 
 ## Next
 - Smoke run (7.2, needs VPN, server and Java), then tuning from its logs. Deadline 18.12.
-- 9.2 death notices, 9.7 README offline commands, and tick 9.1/9.3/9.5 once verified.
+- 9.7 README offline commands, and the in-game kick check for 9.5.
 - 2.6 and 5.7: README server prep, `docs/run-log.md`.
 - 7.x: tuning, experiment series.
 - 8.2-8.4, 8.6 are won't-do-unless-time.
