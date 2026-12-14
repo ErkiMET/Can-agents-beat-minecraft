@@ -104,5 +104,5 @@ def test_logger_redacts_non_string_objects_and_quoted_auth_headers(tmp_path: Pat
 
 def test_run_log_docs_list_every_record_type():
     doc = (Path(__file__).parent.parent / "docs" / "run-log.md").read_text(encoding="utf-8")
-    documented = set(re.findall(r"^### `(\w+)`$", doc, flags=re.M))
+    documented = set(re.findall(r"^### `(\w+)`$", doc, flags=re.MULTILINE))
     assert documented == RECORD_TYPES
