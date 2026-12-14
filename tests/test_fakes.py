@@ -36,7 +36,7 @@ def test_fake_toolset_matches_role_tools_and_supports_pending_settled_and_unretr
     role = _gatherer()
     state = {"pending_tools": {"collect_block"}, "events": [
         {"channel": "chat", "username": "WillSmith", "text": "Need wood", "direction": "incoming"},
-        {"channel": "whisper", "username": "Server", "text": "Stay on role", "direction": "incoming"},
+        {"channel": "whisper", "username": "Rcon", "text": "Stay on role", "direction": "incoming"},
         {"channel": "chat", "username": "Gunther", "text": "On my way", "direction": "outgoing"},
     ]}
     tools = {fn.__name__: fn for fn in make_fake_toolset(role, state=state)}
@@ -44,18 +44,20 @@ def test_fake_toolset_matches_role_tools_and_supports_pending_settled_and_unretr
 
     # collect_block goes pending -> RESULT_NOT_RETRIEVED on next action -> wait_for_action settles it.
     res1 = tools["collect_block"](rationale="Chop oak log")
-    assert res1["status"] == "pending"
-    assert res1["submission_id"]
+    assert res1["state"] == "pending"
+    assert res1["actionId"]
 
     res_busy = tools["navigate"](rationale="Walk away before waiting")
-    assert res_busy["error"] == "RESULT_NOT_RETRIEVED"
+    assert res_busy["state"] == "refused"
+    assert res_busy["code"] == "RESULT_NOT_RETRIEVED"
+    assert res_busy["unretrievedActionId"] == res1["actionId"]
 
-    res_wait = tools["wait_for_action"](rationale="Wait for chop to finish")
-    assert res_wait["status"] == "settled"
+    res_wait = tools["wait_for_action"](rationale="Wait for chop to finish", action_id=res1["actionId"])
+    assert res_wait["state"] == "settled"
 
     # Now a new action succeeds.
     res2 = tools["navigate"](rationale="Walk to base")
-    assert res2["status"] == "settled"
+    assert res2["state"] == "settled"
 
 
 def test_fake_llm_with_adk_runner_and_guards_offline(tmp_path: Path):
@@ -143,9 +145,9 @@ def test_fake_read_recent_events_advances_cursor_and_is_not_in_toolset():
     role = _gatherer()
     state = {
         "events": [
-            {"channel": "chat", "username": "WillSmith", "text": "iron ready", "direction": "incoming"},
-            {"channel": "whisper", "username": "Server", "text": "stay on gathering", "direction": "incoming"},
-            {"channel": "chat", "username": "Gunther", "text": "omw", "direction": "outgoing"},
+            {"type": "player_message", "payload": {"channel": "chat", "username": "WillSmith", "message": "iron ready", "direction": "incoming", "addressed": False}},
+            {"type": "player_message", "payload": {"channel": "whisper", "username": "Rcon", "message": "stay on gathering", "direction": "incoming", "addressed": True}},
+            {"type": "player_message", "payload": {"channel": "chat", "username": "Gunther", "message": "omw", "direction": "outgoing", "addressed": False}},
         ]
     }
     tool_names = {t.__name__ for t in make_fake_toolset(role, state=state)}
@@ -153,12 +155,14 @@ def test_fake_read_recent_events_advances_cursor_and_is_not_in_toolset():
 
     read_events = make_fake_read_recent_events(state)
     first = read_events(response_format="json", rationale="orchestrator: per-turn observation")
-    assert len(first["events"]) == 3
-    assert read_events(response_format="json", rationale="orchestrator: per-turn observation")["events"] == []
+    assert len(first["result"]["events"]) == 3
+    assert read_events(response_format="json", rationale="orchestrator: per-turn observation")["result"]["events"] == []
 
-    state["events"].append({"channel": "chat", "username": "Fireboy", "text": "portal up", "direction": "incoming"})
+    state["events"].append(
+        {"type": "player_message", "payload": {"channel": "chat", "username": "Fireboy", "message": "portal up", "direction": "incoming", "addressed": False}}
+    )
     second = read_events(response_format="json", rationale="orchestrator: per-turn observation")
-    assert [e["text"] for e in second["events"]] == ["portal up"]
+    assert [e["payload"]["message"] for e in second["result"]["events"]] == ["portal up"]
 
 
 def _run_fake_turn(tmp_path: Path, responses: list) -> tuple[str, list[dict]]:

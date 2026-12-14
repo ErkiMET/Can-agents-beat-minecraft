@@ -67,7 +67,7 @@ def test_harness_removing_shared_tool_is_refused(tmp_path, tool):
         load_roles(harness(tmp_path, remove_tools=[tool]))
 
 
-@pytest.mark.parametrize("bots", [["ab"], ["a-b"], ["x" * 17], ["Server"], ["Herobrine"], ["Gunther", "gunther"]])
+@pytest.mark.parametrize("bots", [["ab"], ["a-b"], ["x" * 17], ["Server"], ["Rcon"], ["Herobrine"], ["Gunther", "gunther"]])
 def test_bad_bot_names_are_refused(bots):
     with pytest.raises(ValueError):
         check_bot_names(bots)

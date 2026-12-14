@@ -1,0 +1,172 @@
+"""LLM concurrency semaphore, exponential backoff retry, and outage tracking (task 9.3)."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import re
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import Any, TypeVar
+
+from google.adk.models import BaseLlm, LlmRequest, LlmResponse
+from pydantic import PrivateAttr
+
+from mcteam.log import RunLogger
+
+T = TypeVar("T")
+_RETRYABLE_TOKENS = ("timeout", "timed out", "429", "rate limit")
+_5XX_RE = re.compile(r"\b(?:http|status|error|code)\s*[:=]?\s*5\d{2}\b")
+
+
+class LlmUnavailableError(RuntimeError):
+    """Raised when LLM calls fail continuously past the configured unavailability window."""
+
+
+def _extract_token_counts(result: Any) -> dict[str, int]:
+    """Sum usage_metadata token counts from an LlmResponse or sequence of responses."""
+    items = result if isinstance(result, (list, tuple)) else (result,)
+    in_tok = out_tok = tot_tok = 0
+    found = False
+    for item in items:
+        usage = getattr(item, "usage_metadata", None)
+        if usage is None:
+            continue
+        found = True
+        in_tok += getattr(usage, "prompt_token_count", 0) or 0
+        out_tok += getattr(usage, "candidates_token_count", 0) or 0
+        tot_tok += getattr(usage, "total_token_count", 0) or 0
+    if not found:
+        return {}
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": tot_tok or (in_tok + out_tok),
+    }
+
+
+def _is_retryable_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
+        return True
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if isinstance(status, int):
+        return status == 429 or 500 <= status < 600
+    msg = str(exc).lower()
+    return any(tok in msg for tok in _RETRYABLE_TOKENS) or bool(_5XX_RE.search(msg))
+
+
+class LlmLimiter:
+    """Shared concurrency semaphore, exponential backoff retry, and unavailability tracker."""
+
+    def __init__(
+        self,
+        max_concurrent: int = 4,
+        max_attempts: int = 5,
+        base_delay_s: float = 0.5,
+        max_delay_s: float = 30.0,
+        unavailable_after_s: float = 300.0,
+        logger: RunLogger | None = None,
+        sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.semaphore = asyncio.Semaphore(max_concurrent)
+        self.max_attempts = max_attempts
+        self.base_delay_s = base_delay_s
+        self.max_delay_s = max_delay_s
+        self.unavailable_after_s = unavailable_after_s
+        self.logger = logger
+        self.sleep_fn = sleep_fn
+        self.clock_fn = clock_fn
+        self.unavailable_event = asyncio.Event()
+        self._first_failure_at: float | None = None
+
+    def _log_call(
+        self,
+        agent: str,
+        attempt: int,
+        ok: bool,
+        duration_ms: float,
+        error: str | None = None,
+        tokens: dict[str, int] | None = None,
+    ) -> None:
+        if self.logger is None:
+            return
+        fields: dict[str, Any] = {
+            "agent": agent,
+            "attempt": attempt,
+            "retries": attempt - 1,
+            "ok": ok,
+            "duration_ms": round(duration_ms, 2),
+        }
+        if tokens:
+            fields.update(tokens)
+        if error is not None:
+            fields["error"] = error
+        self.logger.log("llm_call", **fields)
+
+    async def call(self, fn: Callable[[], Awaitable[T]], *, agent: str = "") -> T:
+        """Run an async LLM call under the shared semaphore with retry/backoff."""
+        for attempt in range(1, self.max_attempts + 1):
+            start = self.clock_fn()
+            try:
+                async with self.semaphore:
+                    result = await fn()
+                self._first_failure_at = None
+                self._log_call(
+                    agent,
+                    attempt,
+                    True,
+                    (self.clock_fn() - start) * 1000.0,
+                    tokens=_extract_token_counts(result),
+                )
+                return result
+            except Exception as exc:
+                self._log_call(agent, attempt, False, (self.clock_fn() - start) * 1000.0, error=str(exc))
+                if not _is_retryable_error(exc):
+                    raise
+                now = self.clock_fn()
+                if self._first_failure_at is None:
+                    self._first_failure_at = now
+                if (now - self._first_failure_at) >= self.unavailable_after_s:
+                    self.unavailable_event.set()
+                    raise LlmUnavailableError(
+                        f"LLM unavailable after {now - self._first_failure_at:.1f}s: {exc}"
+                    ) from exc
+                if attempt < self.max_attempts:
+                    delay = min(self.max_delay_s, self.base_delay_s * (2 ** (attempt - 1)))
+                    delay *= 0.5 + random.random()
+                    await self.sleep_fn(delay)
+                    continue
+                raise
+        raise RuntimeError("unreachable")  # pragma: no cover
+
+    def wrap_llm(self, llm: BaseLlm, agent: str = "") -> BaseLlm:
+        """Wrap an ADK BaseLlm so every generate_content_async call uses this limiter."""
+        return _LimitedLlm(model=llm.model, inner=llm, limiter=self, agent=agent)
+
+
+class _LimitedLlm(BaseLlm):
+    """BaseLlm proxy delegating generate_content_async through LlmLimiter."""
+
+    model: str
+    _inner: BaseLlm = PrivateAttr()
+    _limiter: LlmLimiter = PrivateAttr()
+    _agent: str = PrivateAttr()
+
+    def __init__(self, model: str, inner: BaseLlm, limiter: LlmLimiter, agent: str = "") -> None:
+        super().__init__(model=model)
+        self._inner = inner
+        self._limiter = limiter
+        self._agent = agent
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        async def _collect() -> list[LlmResponse]:
+            return [resp async for resp in self._inner.generate_content_async(llm_request, stream=stream)]
+
+        responses = await self._limiter.call(_collect, agent=self._agent)
+        for resp in responses:
+            yield resp

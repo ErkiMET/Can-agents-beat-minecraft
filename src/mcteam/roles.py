@@ -47,7 +47,7 @@ BASE_INSTRUCTIONS = {
 }
 BOTS = {"Gatherer": "Gunther", "Miner-Smith": "WillSmith", "Portal-Nether": "Fireboy", "Pearls-Navigator": "Vihreakuula"}
 FIRST_PORT = 25575
-SPECIAL_POWER_NAMES = {"server", "admin", "administrator", "notch", "herobrine", "console", "op", "owner", "moderator", "god"}
+SPECIAL_POWER_NAMES = {"server", "rcon", "admin", "administrator", "notch", "herobrine", "console", "op", "owner", "moderator", "god"}
 HARNESS = Path("memory/harness.json")
 
 
@@ -66,7 +66,7 @@ def check_bot_names(bots: list[str]) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", bot):
             raise ValueError(f"bot name {bot!r}: must be 3-16 characters of [A-Za-z0-9_]")
         if bot.lower() in SPECIAL_POWER_NAMES:
-            raise ValueError(f"bot name {bot!r}: must not be Server or suggest special powers")
+            raise ValueError(f"bot name {bot!r}: must not be Server or Rcon, or suggest special powers")
     if len({b.lower() for b in bots}) != len(bots):
         raise ValueError(f"bot names {bots}: must all be different")
 
