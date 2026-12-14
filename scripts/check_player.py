@@ -60,7 +60,7 @@ def _count_mined_logs(world_dir: Path, bot_name: str, srv: ServerManager) -> int
 
 
 def _count_logs(status: Any) -> int:
-    """Count total log items in a unwrapped `view_status` payload."""
+    """Count total log items in an unwrapped `view_status` payload."""
     if not isinstance(status, dict):
         return 0
     inv = status.get("inventory")
@@ -179,12 +179,18 @@ async def _verify_live_player(
             filtered_recs = [r for r in records if r.get("filtered") is True]
             saw_wait = any(r.get("tool") == "wait_for_action" for r in tool_calls)
             states = [str((r.get("result") or {}).get("state", "")) for r in tool_results if isinstance(r.get("result"), dict)]
+            # 3.5 stays a manual check: a short run may never go pending, so a hard
+            # assertion would fail for reasons unrelated to the wrapper.
             print(
-                f"Task 3.5 check: tool_calls={len(tool_calls)}, wait_for_action={saw_wait}, states={states}"
+                f"Task 3.5 MANUAL: tool_calls={len(tool_calls)}, wait_for_action={saw_wait}, states={states}"
             )
-            print(
-                f"Task 3.8 check: filtered_records={len(filtered_recs)}, prompt_absent={saw_filtered_prompt_absent}"
-            )
+            # A line that never arrived is also absent from the prompt, so absence alone
+            # proves nothing: require the filtered log record as well.
+            if not filtered_recs:
+                raise RuntimeError("Task 3.8 FAIL: no 'filtered: true' record in the run log")
+            if not saw_filtered_prompt_absent:
+                raise RuntimeError("Task 3.8 FAIL: the injected chat line reached the player's chat context")
+            print(f"Task 3.8 PASS: {len(filtered_recs)} filtered record(s); injected line absent from chat context.")
             return log_count
     finally:
         await player_toolset.close()
@@ -214,7 +220,7 @@ def main() -> int:
             hosts.stop()
 
     check_no_orphans()
-    print("Live player loop check passed.")
+    print("Automated checks passed (3.2, 3.7, 3.8). Task 3.5 needs manual review of the output above.")
     return 0
 
 
