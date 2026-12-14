@@ -43,6 +43,7 @@ from mcteam.guards import make_player_guards
 from mcteam.ladder import LadderTracker
 from mcteam.log import RunLogger
 from mcteam.notes import TeamNotes, make_note_tools
+from mcteam.optimizer import PROPOSER_INSTRUCTIONS, SELECTOR_INSTRUCTIONS, run_round
 from mcteam.player import (
     ORCHESTRATOR_RATIONALE,
     PlayerLoop,
@@ -60,21 +61,13 @@ from mcteam.server_log import (
     DeathEvent,
     ServerLogWatcher,
 )
-from mcteam.sim import SimStore
+from mcteam.sim import SimStore, build_digest
 from mcteam.summary import build_summary, write_summary
 from mcteam.supervisor import BotSupervisor
 from mcteam.world import PINNED_COMMIT, SEED, offline_uuid, reset_world
 
 DEFAULT_MINUTES = 30.0
 DEFAULT_TEMPERATURE = 0.2
-PROPOSER_INSTRUCTIONS = (
-    "You are the SIM Proposer. Given a location-free run summary and digest, propose one harness "
-    "improvement as JSON without any world coordinates or direction-distance phrases."
-)
-SELECTOR_INSTRUCTIONS = (
-    "You are the SIM Selector. Given a proposed harness edit and run summary, accept or reject it "
-    "with a concise rationale."
-)
 
 
 @dataclass
@@ -375,7 +368,15 @@ def _make_dry_run_admin_llm() -> BaseLlm:
 
 
 def _make_dry_run_proposer_llm() -> BaseLlm:
-    proposal = json.dumps({"status": "dry_run_noop", "rationale": "Offline dry-run verification"})
+    proposal = json.dumps(
+        {
+            "problem_id": None,
+            "problem_name": "offline dry-run placeholder problem",
+            "rationale": "Offline dry-run verification",
+            "predicted": ["deaths.total >= 0"],
+            "what": {"Gatherer": {"instructions": "Dry-run placeholder instruction."}},
+        }
+    )
     return _CyclingFakeLlm(responses=[FakeLlm.text_response(proposal)])
 
 
@@ -869,9 +870,9 @@ async def run_team(
             end_reason = "dragon_killed"
         admin.read_team_chat()
 
-        # Post-run Proposer -> Selector pass in offline dry run (real SIM lands in Issue #16)
+        # Post-run SIM round: grade, propose, validate, select, apply (design decision 8)
         duration_s = time.monotonic() - started_at
-        if dry_run and sim_enabled and end_reason not in {"llm_unavailable", "interrupted"}:
+        if sim_enabled and end_reason not in {"llm_unavailable", "interrupted"}:
             pre_summary = build_summary(
                 log_path,
                 duration_s=duration_s,
@@ -881,20 +882,17 @@ async def run_team(
                 unverified_claims=ladder.unverified_claims,
             )
             try:
-                proposal_text = await _ask_single_turn(
-                    proposer_agent,
-                    f"Run summary:\n{json.dumps(pre_summary, default=str)}",
+                record = await run_round(
+                    sim=SimStore(root / "memory" / "sim.json"),
+                    harness_path=harness_path,
+                    run_id=run_dir.name,
+                    summary=pre_summary,
+                    digest=build_digest(log_path, pre_summary),
+                    model=model_name,
+                    propose=lambda text: _ask_single_turn(proposer_agent, text),
+                    select=lambda text: _ask_single_turn(selector_agent, text),
                 )
-                selection_text = await _ask_single_turn(
-                    selector_agent,
-                    f"Proposal:\n{proposal_text}\nSummary:\n{json.dumps(pre_summary, default=str)}",
-                )
-                logger.log(
-                    "sim",
-                    dry_run=dry_run,
-                    proposal=proposal_text,
-                    selection=selection_text,
-                )
+                logger.log("sim", dry_run=dry_run, **record)
             except Exception as exc:  # noqa: BLE001
                 logger.log("sim", error=str(exc))
 
