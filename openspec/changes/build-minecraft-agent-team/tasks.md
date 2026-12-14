@@ -99,7 +99,7 @@
   - **If it passes:** RCON is the whisper path.
   - **If it fails:** write the fallback Node.js Mineflayer bot instead. It uses the Mineflayer fork and `minecraft-data` references pinned in mine-ai-mcp's `package.json`, exposes `POST /whisper`, and joins in spectator mode set over RCON. Verify with curl that its whisper reaches a test player.
 - [x] 4.2 Implement `read_team_chat` from the server log watcher's chat lines (5.3), with the sender filter's chat rule. Verify with a test on a sample `latest.log` excerpt that team chat is returned and a human's line is filtered.
-- [ ] 4.3 Implement the remaining admin tools:
+- [x] 4.3 Implement the remaining admin tools:
   - `read_player_status`, which reads the orchestrator's status cache and returns the status with its age
   - `whisper`, with Python validation first: a teammate name, one line, at most 200 characters, no leading `/`, and the cool-down. It then sends exactly `msg <player> <text>` over RCON, or calls the fallback bot.
 
