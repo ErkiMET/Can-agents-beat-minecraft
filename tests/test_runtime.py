@@ -2,6 +2,7 @@ import io
 import socket
 import struct
 import subprocess
+import threading
 
 import pytest
 
@@ -55,8 +56,11 @@ def test_rcon_client_rejects_bad_auth_and_handles_empty_value_packet():
         server_sock.close()
 
 
-def test_server_manager_refuses_peaceful_difficulty(tmp_path):
-    (tmp_path / "server.properties").write_text("difficulty=peaceful\nrcon.port=25585\nrcon.password=pw\n")
+@pytest.mark.parametrize("difficulty", ["peaceful", "0"])
+def test_server_manager_refuses_peaceful_difficulty(tmp_path, difficulty):
+    (tmp_path / "server.properties").write_text(
+        f"difficulty={difficulty}\nrcon.port=25585\nrcon.password=pw\n"
+    )
     called = False
 
     def fake_popen(*args, **kwargs):
@@ -172,6 +176,29 @@ def test_server_manager_raises_if_server_exits_before_done(tmp_path):
         mgr.start()
 
 
+def test_server_manager_times_out_before_done(tmp_path):
+    (tmp_path / "server.properties").write_text("difficulty=easy\n")
+    unblock = threading.Event()
+
+    def _blocking_stdout():
+        yield "[Server thread/INFO]: Starting minecraft server\n"
+        unblock.wait(timeout=5.0)
+
+    proc = _FakeProc(
+        lines=[],
+        wait_side_effects=[subprocess.TimeoutExpired("java", 30), 0],
+    )
+    proc.stdout = _blocking_stdout()
+    mgr = ServerManager(tmp_path, popen=lambda *a, **kw: proc, startup_timeout=0.05)
+    try:
+        with pytest.raises(TimeoutError, match="Done"):
+            mgr.start()
+        assert proc.terminated is True
+        assert mgr.proc is None
+    finally:
+        unblock.set()
+
+
 def test_server_manager_drains_stdout_after_done(tmp_path):
     (tmp_path / "server.properties").write_text("difficulty=easy\n")
     remaining = ["[Server thread/INFO]: Done (1.0s)!\n", "line-1\n", "line-2\n"]
@@ -252,6 +279,8 @@ def test_host_manager_starts_hosts_polls_health_and_stops(tmp_path):
         str(mcp_dir / "src" / "server" / "host.ts"),
         "--listen-port",
         "25575",
+        "--minecraft-port",
+        "25565",
         "--data-root",
         str(data_root),
         "--username",
@@ -297,3 +326,82 @@ def test_host_manager_stops_all_started_hosts_when_one_fails(tmp_path):
     assert len(procs) == 2
     assert procs[0].terminated
     assert mgr.procs == []
+
+
+def test_host_manager_stops_started_hosts_when_popen_raises(tmp_path):
+    mcp_dir = tmp_path / "mine-ai-mcp"
+    data_root = tmp_path / "run-data"
+    procs = []
+
+    def fake_runner(cmd, **kwargs):
+        return type("Res", (), {"stdout": f"{PINNED_COMMIT}\n", "returncode": 0})()
+
+    def fake_popen(cmd, **kwargs):
+        if "WillSmith" in cmd:
+            raise OSError("spawn failed")
+        p = _FakeProc()
+        procs.append(p)
+        return p
+
+    mgr = HostManager(
+        mcp_dir,
+        data_root=data_root,
+        runner=fake_runner,
+        popen=fake_popen,
+        health_check=lambda url: True,
+        startup_timeout=1.0,
+        poll_interval=0.0,
+    )
+    with pytest.raises(OSError, match="spawn failed"):
+        mgr.start([("Gunther", 25575), ("WillSmith", 25576), ("Fireboy", 25577)])
+
+    assert len(procs) == 1
+    assert procs[0].terminated
+    assert mgr.procs == []
+
+
+def test_host_manager_restart_host(tmp_path):
+    mcp_dir = tmp_path / "mine-ai-mcp"
+    data_root = tmp_path / "run-data"
+    procs = []
+    cmds = []
+
+    def fake_runner(cmd, **kwargs):
+        return type("Res", (), {"stdout": f"{PINNED_COMMIT}\n", "returncode": 0})()
+
+    def fake_popen(cmd, **kwargs):
+        cmds.append(cmd)
+        p = _FakeProc()
+        procs.append(p)
+        return p
+
+    mgr = HostManager(
+        mcp_dir,
+        data_root=data_root,
+        runner=fake_runner,
+        popen=fake_popen,
+        health_check=lambda url: True,
+        startup_timeout=1.0,
+        poll_interval=0.0,
+        minecraft_port=25599,
+    )
+    mgr.start([("Gunther", 25575), ("WillSmith", 25576)])
+    mgr.restart_host("Gunther", 25575)
+
+    assert len(procs) == 3
+    assert procs[0].terminated is True
+    assert procs[1].terminated is False
+    assert procs[2].terminated is False
+    assert mgr.procs == [("WillSmith", procs[1]), ("Gunther", procs[2])]
+    assert cmds[2] == [
+        "bun",
+        str(mcp_dir / "src" / "server" / "host.ts"),
+        "--listen-port",
+        "25575",
+        "--minecraft-port",
+        "25599",
+        "--data-root",
+        str(data_root),
+        "--username",
+        "Gunther",
+    ]

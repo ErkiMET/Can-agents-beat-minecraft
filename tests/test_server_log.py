@@ -1,9 +1,20 @@
 """Tests for server_log.py: Minecraft 1.21.4 latest.log watcher and team chat filter."""
 
+import json
 from pathlib import Path
 
+import pytest
+
 from mcteam.log import RunLogger
-from mcteam.server_log import ServerLogWatcher, read_team_chat
+from mcteam.server_log import (
+    AdvancementEvent,
+    ChatEvent,
+    DeathEvent,
+    KickEvent,
+    LeaveEvent,
+    ServerLogWatcher,
+    read_team_chat,
+)
 
 
 def test_poll_parses_advancements(tmp_path: Path) -> None:
@@ -20,21 +31,30 @@ def test_poll_parses_advancements(tmp_path: Path) -> None:
     events = watcher.poll()
 
     assert len(events) == 3
-    assert events[0].type == "advancement"
-    assert events[0].player == "WillSmith"
-    assert events[0].advancement == "Isn't It Iron Pick"
-    assert events[0].kind == "advancement"
-    assert events[0].timestamp == "12:01:10"
-
-    assert events[1].type == "advancement"
-    assert events[1].player == "Fireboy"
-    assert events[1].advancement == "Return to Sender"
-    assert events[1].kind == "challenge"
-
-    assert events[2].type == "advancement"
-    assert events[2].player == "Gunther"
-    assert events[2].advancement == "The End?"
-    assert events[2].kind == "goal"
+    assert all(isinstance(e, AdvancementEvent) for e in events)
+    assert events == [
+        AdvancementEvent(
+            timestamp="12:01:10",
+            raw="[12:01:10] [Server thread/INFO]: WillSmith has made the advancement [Isn't It Iron Pick]",
+            player="WillSmith",
+            advancement="Isn't It Iron Pick",
+            kind="advancement",
+        ),
+        AdvancementEvent(
+            timestamp="12:02:20",
+            raw="[12:02:20] [Server thread/INFO]: Fireboy has completed the challenge [Return to Sender]",
+            player="Fireboy",
+            advancement="Return to Sender",
+            kind="challenge",
+        ),
+        AdvancementEvent(
+            timestamp="12:03:30",
+            raw="[12:03:30] [Server thread/INFO]: Gunther has reached the goal [The End?]",
+            player="Gunther",
+            advancement="The End?",
+            kind="goal",
+        ),
+    ]
 
 
 def test_poll_parses_deaths_with_cause_and_ignores_noise(tmp_path: Path) -> None:
@@ -47,13 +67,18 @@ def test_poll_parses_deaths_with_cause_and_ignores_noise(tmp_path: Path) -> None
         "[12:04:20] [Server thread/INFO]: Vihreakuula drowned\n"
         "[12:04:25] [Server thread/INFO]: Gunther was blown up by Creeper\n"
         "[12:04:30] [Server thread/INFO]: Fireboy was killed by [Intentional Game Design]\n"
-        "[12:04:35] [Server thread/INFO]: Vihreakuula was shot by Skeleton using [Bow]\n",
+        "[12:04:35] [Server thread/INFO]: Vihreakuula was shot by Skeleton using [Bow]\n"
+        "[12:04:40] [Server thread/INFO]: Gunther blew up\n"
+        "[12:04:45] [Server thread/INFO]: WillSmith was doomed to fall\n"
+        "[12:04:50] [Server thread/INFO]: Fireboy was skewered by a falling stalactite\n"
+        "[12:04:55] [Server thread/INFO]: Vihreakuula was smashed by Mace\n",
         encoding="utf-8",
     )
 
     events = ServerLogWatcher(log_path).poll()
 
-    assert [(e.type, e.player, e.cause) for e in events] == [
+    assert all(isinstance(e, DeathEvent) for e in events)
+    assert [(e.type, e.player, e.cause) for e in events if isinstance(e, DeathEvent)] == [
         ("death", "Gunther", "fell from a high place"),
         ("death", "WillSmith", "was slain by Zombie"),
         ("death", "Fireboy", "tried to swim in lava"),
@@ -61,17 +86,21 @@ def test_poll_parses_deaths_with_cause_and_ignores_noise(tmp_path: Path) -> None
         ("death", "Gunther", "was blown up by Creeper"),
         ("death", "Fireboy", "was killed by [Intentional Game Design]"),
         ("death", "Vihreakuula", "was shot by Skeleton using [Bow]"),
+        ("death", "Gunther", "blew up"),
+        ("death", "WillSmith", "was doomed to fall"),
+        ("death", "Fireboy", "was skewered by a falling stalactite"),
+        ("death", "Vihreakuula", "was smashed by Mace"),
     ]
 
 
-def test_poll_parses_joins_leaves_kicks_chat_and_tails_incrementally(tmp_path: Path) -> None:
+def test_poll_parses_leaves_kicks_chat_and_tails_incrementally(tmp_path: Path) -> None:
     log_path = tmp_path / "latest.log"
     watcher = ServerLogWatcher(log_path)
 
     # File doesn't exist yet -> empty list
     assert watcher.poll() == []
 
-    # Initial chunk with a partial trailing line
+    # Initial chunk with a join line (ignored) and a partial trailing line
     log_path.write_text(
         "[12:05:00] [Server thread/INFO]: Gunther joined the game\n"
         "[12:05:01] [Server thread/INFO]: <Gunther> heading for oak\n"
@@ -80,10 +109,19 @@ def test_poll_parses_joins_leaves_kicks_chat_and_tails_incrementally(tmp_path: P
         encoding="utf-8",
     )
     first = watcher.poll()
-    assert [(e.type, e.player, e.sender, e.text) for e in first] == [
-        ("join", "Gunther", None, None),
-        ("chat", None, "Gunther", "heading for oak"),
-        ("chat", None, "SpectatorJoe", "hi bots"),
+    assert first == [
+        ChatEvent(
+            timestamp="12:05:01",
+            raw="[12:05:01] [Server thread/INFO]: <Gunther> heading for oak",
+            sender="Gunther",
+            text="heading for oak",
+        ),
+        ChatEvent(
+            timestamp="12:05:02",
+            raw="[12:05:02] [Async Chat Thread - #0/INFO]: [Not Secure] <SpectatorJoe> hi bots",
+            sender="SpectatorJoe",
+            text="hi bots",
+        ),
     ]
 
     # Complete the partial line and append leave
@@ -92,9 +130,18 @@ def test_poll_parses_joins_leaves_kicks_chat_and_tails_incrementally(tmp_path: P
         f.write("[12:05:04] [Server thread/INFO]: Fireboy left the game\n")
 
     second = watcher.poll()
-    assert [(e.type, e.player, e.reason) for e in second] == [
-        ("kick", "Fireboy", "Timed out"),
-        ("leave", "Fireboy", None),
+    assert second == [
+        KickEvent(
+            timestamp="12:05:03",
+            raw="[12:05:03] [Server thread/INFO]: Fireboy lost connection: Timed out",
+            player="Fireboy",
+            reason="Timed out",
+        ),
+        LeaveEvent(
+            timestamp="12:05:04",
+            raw="[12:05:04] [Server thread/INFO]: Fireboy left the game",
+            player="Fireboy",
+        ),
     ]
 
     # Polling again with no new data returns empty
@@ -102,8 +149,6 @@ def test_poll_parses_joins_leaves_kicks_chat_and_tails_incrementally(tmp_path: P
 
 
 def test_read_team_chat_labels_bots_and_logs_filtered_human_chat(tmp_path: Path) -> None:
-    import json
-
     log_path = tmp_path / "latest.log"
     run_log_path = tmp_path / "run.jsonl"
     log_path.write_text(
@@ -122,6 +167,7 @@ def test_read_team_chat_labels_bots_and_logs_filtered_human_chat(tmp_path: Path)
         assert read_team_chat(watcher, logger=logger) == []
 
     assert lines == [
+        "(skipped 2 older lines)",
         "<Fireboy (Portal-Nether)> lighting portal",
         "<Vihreakuula (Pearls-Navigator)> got 4 pearls",
     ]
@@ -134,24 +180,49 @@ def test_read_team_chat_labels_bots_and_logs_filtered_human_chat(tmp_path: Path)
     assert records[0]["filtered"] is True
 
 
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [
+        (1, ["(skipped 1 older line)", "<WillSmith (Miner-Smith)> need 3 obsidian"]),
+        (0, ["(skipped 2 older lines)"]),
+    ],
+)
+def test_read_team_chat_reports_skipped_lines(tmp_path: Path, limit: int, expected: list[str]) -> None:
+    log_path = tmp_path / "latest.log"
+    log_path.write_text(
+        "[12:06:00] [Server thread/INFO]: <Gunther> found oak forest\n"
+        "[12:06:02] [Server thread/INFO]: <WillSmith> need 3 obsidian\n",
+        encoding="utf-8",
+    )
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        assert read_team_chat(ServerLogWatcher(log_path), logger=logger, limit=limit) == expected
+
+
 def test_poll_resets_offset_on_log_truncation(tmp_path: Path) -> None:
     log_path = tmp_path / "latest.log"
     log_path.write_text(
-        "[12:00:00] [Server thread/INFO]: Gunther joined the game\n"
-        "[12:00:01] [Server thread/INFO]: WillSmith joined the game\n",
+        "[12:00:00] [Server thread/INFO]: Gunther left the game\n"
+        "[12:00:01] [Server thread/INFO]: WillSmith left the game\n",
         encoding="utf-8",
     )
     watcher = ServerLogWatcher(log_path)
     assert len(watcher.poll()) == 2
 
     # Server restarts and writes a shorter latest.log
-    log_path.write_text("[12:01:00] [Server thread/INFO]: Fireboy joined the game\n", encoding="utf-8")
+    log_path.write_text("[12:01:00] [Server thread/INFO]: Fireboy left the game\n", encoding="utf-8")
     events = watcher.poll()
-    assert [(e.type, e.player) for e in events] == [("join", "Fireboy")]
+    assert events == [
+        LeaveEvent(
+            timestamp="12:01:00",
+            raw="[12:01:00] [Server thread/INFO]: Fireboy left the game",
+            player="Fireboy",
+        )
+    ]
 
 
 def test_poll_for_gives_each_consumer_independent_cursors(tmp_path: Path) -> None:
     log_path = tmp_path / "latest.log"
+    run_log_path = tmp_path / "run.jsonl"
     log_path.write_text(
         "[12:00:00] [Server thread/INFO]: <Gunther> wood ready\n"
         "[12:00:01] [Server thread/INFO]: Gunther has made the advancement [Getting an Upgrade]\n"
@@ -160,7 +231,8 @@ def test_poll_for_gives_each_consumer_independent_cursors(tmp_path: Path) -> Non
     )
     watcher = ServerLogWatcher(log_path)
 
-    chat_lines = read_team_chat(watcher)
+    with RunLogger(run_log_path) as logger:
+        chat_lines = read_team_chat(watcher, logger=logger)
     sup_events = watcher.poll_for("supervisor")
     ladder_events = watcher.poll_for("ladder")
 

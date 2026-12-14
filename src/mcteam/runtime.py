@@ -120,12 +120,14 @@ def _parse_properties(path: Path) -> dict[str, str]:
     return props
 
 
-def _drain_stream(stream: Any) -> None:
-    try:
-        for _ in stream:
-            pass
-    except (OSError, ValueError):
-        pass
+def _terminate_proc(proc: Any) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 class ServerManager:
@@ -135,13 +137,15 @@ class ServerManager:
         self,
         server_dir: Path,
         popen: Callable[..., Any] = subprocess.Popen,
-        rcon_factory: Callable[[str, int, str], Any] | None = None,
+        rcon_factory: Callable[[str, int, str], Any] = RconClient,
         stop_timeout: float = 30.0,
+        startup_timeout: float = 120.0,
     ) -> None:
         self.server_dir = server_dir
         self._popen = popen
-        self._rcon_factory = rcon_factory or (lambda h, p, pw: RconClient(h, p, pw))
+        self._rcon_factory = rcon_factory
         self.stop_timeout = stop_timeout
+        self.startup_timeout = startup_timeout
         self.proc: Any = None
         self._props: dict[str, str] = {}
 
@@ -149,7 +153,7 @@ class ServerManager:
         """Validate `server.properties`, start the Java server, and wait for `Done`."""
         props_path = self.server_dir / "server.properties"
         self._props = _parse_properties(props_path)
-        if self._props.get("difficulty", "").lower() == "peaceful":
+        if self._props.get("difficulty", "").strip().lower() in {"peaceful", "0"}:
             raise ValueError(
                 "Refusing to start with difficulty=peaceful: blazes and endermen do not spawn on Peaceful"
             )
@@ -163,12 +167,35 @@ class ServerManager:
         )
         self.proc = proc
         assert proc.stdout is not None
-        for line in proc.stdout:
-            if "Done" in line:
-                threading.Thread(target=_drain_stream, args=(proc.stdout,), daemon=True).start()
-                return
-        self.stop()
-        raise RuntimeError("Minecraft server exited before reporting Done")
+        ready = threading.Event()
+        saw_done = False
+
+        def _read_stdout() -> None:
+            nonlocal saw_done
+            try:
+                for line in proc.stdout:
+                    if not saw_done and "Done" in line:
+                        saw_done = True
+                        ready.set()
+            except (OSError, ValueError):
+                pass
+            finally:
+                ready.set()
+
+        threading.Thread(target=_read_stdout, daemon=True).start()
+        try:
+            ready_ok = ready.wait(timeout=self.startup_timeout)
+        except BaseException:
+            self.stop()
+            raise
+        if not ready_ok:
+            self.stop()
+            raise TimeoutError(
+                f"Minecraft server did not report Done within {self.startup_timeout}s"
+            )
+        if not saw_done:
+            self.stop()
+            raise RuntimeError("Minecraft server exited before reporting Done")
 
     def rcon(self, cmd: str) -> str:
         """Send an RCON command to the running server."""
@@ -196,13 +223,7 @@ class ServerManager:
                     proc.wait(timeout=self.stop_timeout)
                     return
                 except subprocess.TimeoutExpired:
-                    proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                    return
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                    _terminate_proc(proc)
         finally:
             self.proc = None
 
@@ -244,6 +265,7 @@ class HostManager:
         health_check: Callable[[str], bool] = default_health_check,
         startup_timeout: float = 30.0,
         poll_interval: float = 0.2,
+        minecraft_port: int = 25565,
     ) -> None:
         self.mine_ai_mcp_dir = mine_ai_mcp_dir
         self.data_root = data_root
@@ -253,6 +275,7 @@ class HostManager:
         self._health_check = health_check
         self.startup_timeout = startup_timeout
         self.poll_interval = poll_interval
+        self.minecraft_port = minecraft_port
         self.procs: list[tuple[str, Any]] = []
 
     def verify_commit(self) -> str:
@@ -275,6 +298,8 @@ class HostManager:
             host_entry,
             "--listen-port",
             str(port),
+            "--minecraft-port",
+            str(self.minecraft_port),
             "--data-root",
             str(self.data_root),
             "--username",
@@ -284,15 +309,12 @@ class HostManager:
         self.procs.append((bot, proc))
         return proc
 
-    @staticmethod
-    def _stop_proc(proc: Any) -> None:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+    def _start_and_wait(self, bot: str, port: int) -> None:
+        proc = self._start_one(bot, port)
+        if not self._wait_healthy(proc, port):
+            _terminate_proc(proc)
+            self.procs = [(n, p) for n, p in self.procs if p is not proc]
+            raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
 
     def start(self, bots: Sequence[tuple[str, int]] | None = None) -> None:
         """Verify commit, start all host processes, and wait for `/health` on each."""
@@ -302,28 +324,25 @@ class HostManager:
         ]
         self.data_root.mkdir(parents=True, exist_ok=True)
 
-        for bot, port in targets:
-            proc = self._start_one(bot, port)
-            if not self._wait_healthy(proc, port):
-                self.stop()
-                raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
+        try:
+            for bot, port in targets:
+                self._start_and_wait(bot, port)
+        except BaseException:
+            self.stop()
+            raise
 
     def restart_host(self, bot: str, port: int) -> None:
         """Stop any existing host process for `bot` and start a new one with the same `--data-root`."""
         remaining: list[tuple[str, Any]] = []
         for name, proc in self.procs:
             if name == bot:
-                self._stop_proc(proc)
+                _terminate_proc(proc)
             else:
                 remaining.append((name, proc))
         self.procs = remaining
 
         self.data_root.mkdir(parents=True, exist_ok=True)
-        proc = self._start_one(bot, port)
-        if not self._wait_healthy(proc, port):
-            self._stop_proc(proc)
-            self.procs = [(n, p) for n, p in self.procs if p is not proc]
-            raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
+        self._start_and_wait(bot, port)
 
     def _wait_healthy(self, proc: Any, port: int) -> bool:
         url = health_url(port)
@@ -339,7 +358,7 @@ class HostManager:
     def stop(self) -> None:
         """Stop all started host processes cleanly."""
         for _, proc in reversed(self.procs):
-            self._stop_proc(proc)
+            _terminate_proc(proc)
         self.procs.clear()
 
     def __enter__(self) -> Self:
@@ -348,3 +367,18 @@ class HostManager:
 
     def __exit__(self, *_: object) -> None:
         self.stop()
+
+
+def check_no_orphans() -> None:
+    """Raise if any `server.jar` or `host.ts` process outlived its manager (live checks only)."""
+    try:
+        res = subprocess.run(
+            ["pgrep", "-af", r"server\.jar|host\.ts"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        return
+    if res.returncode == 0 and res.stdout.strip():
+        raise RuntimeError(f"Orphan processes remain after shutdown:\n{res.stdout.strip()}")

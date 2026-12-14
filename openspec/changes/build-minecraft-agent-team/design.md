@@ -74,7 +74,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 - **Name rules, checked by a unit test:**
   - each name is 3–16 characters of `[A-Za-z0-9_]`
   - all names are different
-  - no name is `Server`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
+  - no name is `Server` or `Rcon`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
 - **The names don't say the role.** Each player's instructions list the teammates as name = role, and every chat line the loop puts into a prompt carries the sender's role (decision 13).
 
 **Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
@@ -143,13 +143,13 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 ### 7. Admin: an in-process agent that whispers over RCON
 The admin has no bot of its own. Everything it observes already comes from the orchestrator and the server log.
 - **Read tools:**
-  - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13).
+  - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13). It returns at most the newest 50 unread lines, to keep the admin's prompt bounded. When older unread lines are dropped, the first line says so, as `(skipped N older lines)`; the dropped lines stay in `latest.log`.
   - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
   - **Intents and actions:** the players' recent intents, tool calls and results, from the orchestrator's in-memory trace.
 - **The only acting tool is `whisper(player, text)`:**
   - **Validation, in Python first:** the name must be a teammate, the text must be one line of at most 200 characters with no leading `/`, and the per-player cool-down must have passed.
   - **Sending:** the tool then sends exactly `msg <player> <text>` over RCON. It never sends any other RCON command.
-  - **What the player sees:** a whisper from `Server`.
+  - **What the player sees:** a whisper from `Rcon` (Minecraft 1.21.4's RCON command source).
 - **Review cadence:** the admin runs a review turn on a fixed cadence (for example every 60 s) instead of continuously.
 - **Drift detection is split between model and code:**
   - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. The call returns structured output, not free text.
@@ -158,7 +158,8 @@ The admin has no bot of its own. Everything it observes already comes from the o
   - **Whisper text:** only after the threshold is met does the admin's model write the whisper text, which goes through the validation above.
   - **Logging:** labels, thresholds and the decision are logged, so drift is measurable for SIM predictions.
   - **Checking label quality:** after the smoke run, a person labels about 50 logged intents by hand. The agreement rate with the admin's labels goes into the report and is used to set M and N (task 7.4).
-- **Gate test (task 4.1):** right after the first host and RCON work, `msg <bot> test` is sent over RCON. The RCON path is used only if the bot's events in JSON mode show `channel: "whisper"` and `username: "Server"`.
+- **Gate test (task 4.1):** right after the first host and RCON work, `msg <bot> test` is sent over RCON. The RCON path is used only if the bot's events in JSON mode show `channel: "whisper"` from the RCON sender.
+  - **Result (verified via `scripts/check_whisper.py`):** PASS. `msg Gunther test` over RCON arrived in `read_recent_events` (JSON mode, `response.data.result.events`) with `type: "player_message"`, `channel: "whisper"`, `direction: "incoming"`, `username: "Rcon"`, `message: "test"`. RCON is the whisper path; the fallback bot is not needed.
 - **Fallback if the gate fails:** a short Node.js Mineflayer bot sends the whispers instead. It uses the same Mineflayer fork and `minecraft-data` references that mine-ai-mcp's `package.json` pins, and joins in spectator mode, set over RCON. The `whisper` tool hides which path is used, so the rest of the design is unchanged. With that fallback, the sender filter allows whispers from the admin bot's name.
 - **Why:** the admin bot only ever provided whispers and chat. RCON and the log watcher already exist, so dropping the bot removes a second runtime, an HTTP API, the spectator-mode step and one bot's load on the machine.
 - **Alternatives:**
@@ -283,8 +284,8 @@ Operators need to see where the bots are and how they move. The server stays **v
 - Only the player loop reads a player's events (decision 14). It calls `read_recent_events` in JSON mode once per turn and passes the structured events through a plain filter function before anything reaches the prompt:
   - It drops events with `direction: "outgoing"`, the bot's own messages, so a player doesn't read back its own chat as if a teammate sent it.
   - It keeps `chat` events only when `username` is one of the four player bots.
-  - It keeps `whisper` events only when `username` is `Server`, the admin's RCON whispers. With the fallback admin bot (decision 7), the bot's name is allowed instead.
-  - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Server (Admin)> ...`.
+  - It keeps `whisper` events only when `username` is `Rcon`, the admin's RCON whispers. With the fallback admin bot (decision 7), the bot's name is allowed instead.
+  - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Rcon (Admin)> ...`.
 - The admin's `read_team_chat` applies the same chat rule to the chat lines from the log watcher.
 - Every removed event is logged as `chat`/`whisper` with `filtered: true`. The summary counts them by sender.
 - **Why a plain function:** a function on structured events is easier to unit-test than a callback that rewrites tool results, and the model never calls `read_recent_events` itself.
@@ -406,7 +407,7 @@ About 11 days remain (today is 7.12, the deadline is 18.12).
 - [mine-ai-mcp updates break us] → Pin the commit, check it at every start, and record it in every run log (decision 11).
 - [GitHub is unavailable at run start] → Hosts run from the local clone made by `prepare-world`, so starting a host needs no GitHub access (decision 11).
 - [The sampler depends on mine-ai-mcp's internal SQLite schema] → Pinned commit, plus a column check at startup that fails fast after a commit bump.
-- [Offline mode lets anyone on the network join under any name, including a bot's] → The server runs on the LAN only, with an enforced whitelist, which also means nobody can join as `Server`. The sender filter (decision 13) is the second layer, but it trusts names, so the whitelist is what stops impersonation.
+- [Offline mode lets anyone on the network join under any name, including a bot's] → The server runs on the LAN only, with an enforced whitelist, which also means nobody can join as `Rcon` or `Server`. The sender filter (decision 13) is the second layer, but it trusts names, so the whitelist is what stops impersonation.
 - [An operator's knowledge from the map leaks into prompts or harness edits] → The map only shows in-run data, and the existing coordinate validator still rejects coordinate-bearing harness edits.
 - [Code-reuse rule for assignments 2+3] → Everything is written fresh in Python for this project. The old JS agent's ideas (SIM, intent trace) are reimplemented, not copied.
 
@@ -426,7 +427,7 @@ To roll back a bad harness evolution, restore `memory/harness.json` and `memory/
 
   All of these are configuration only.
 - **Number of players:** 4, or 3 if the smoke run shows the shared LLM limit is the bottleneck.
-- **Whisper path:** RCON or the fallback bot, decided by task 4.1.
+- **Whisper path:** RCON (`username: "Rcon"`, verified in task 4.1).
 - **Still to verify:**
   - read-only access under WAL (task 8.1)
   - Lehmus rate limits (smoke run)

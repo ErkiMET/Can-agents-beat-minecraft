@@ -34,7 +34,7 @@
 
 ## 2. Game runtime
 
-- [ ] 2.1 Add a `prepare-world` command that:
+- [x] 2.1 Add a `prepare-world` command that:
   - downloads the 1.21.4 server jar
   - writes `eula.txt` only if `ACCEPT_MINECRAFT_EULA=true` is set in `.env`, and otherwise stops with a link to the EULA
   - writes `server.properties`: seed 97996358, difficulty easy, online-mode false, `white-list=true`, `enforce-whitelist=true`, RCON enabled with a password from `.env`
@@ -44,8 +44,8 @@
 
   Verify that the archive exists, that the server log shows the seed, and that the clone's `HEAD` matches the pin.
 - [x] 2.2 Implement world reset (restore the pristine archive into the server directory), and verify with a test that a modified world directory is replaced by the archive contents
-- [ ] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
-- [ ] 2.4 Implement the mine-ai-mcp host manager:
+- [x] 2.3 Implement the server process manager (start, wait for "Done", RCON command, stop), and verify that it refuses `difficulty=peaceful` and that a start/stop cycle leaves no Java process
+- [x] 2.4 Implement the mine-ai-mcp host manager:
   - checks that the clone is at the pinned commit, and refuses otherwise
   - starts N hosts from the clone with `--listen-port` 25575+ and `--username`
   - gives each run a fresh `--data-root`, with persistent bot data (never `--bot-data-persistence temporary`)
@@ -64,7 +64,7 @@
   - each role's tool list contains only tool names the pinned host exposes, within the pool
   - a harness adding `raw_action`, `read_recent_events` or `set_survival_policy` makes startup refuse
   - every role has the common tools, the portal entry tools and the end-game tools
-  - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server`, not a special-power name, not a Minecraft entity, block or item name)
+  - every bot name follows the name rules (3–16 characters of `[A-Za-z0-9_]`, all different, not `Server` or `Rcon`, not a special-power name, not a Minecraft entity, block or item name)
 - [ ] 3.2 Build player agent creation (`LlmAgent` + `McpToolset` with `tool_filter` + LiteLLM model), and verify that a player started against a live host lists only its role's tools
 - [x] 3.3 Implement the role guard `before_tool_callback`. It refuses out-of-role tools, chat starting with `/`, chat over 200 characters, and chat over the per-player rate limit. Verify with unit tests on all four refusal paths using a fake tool context.
 - [x] 3.4 Implement the rationale checks in the `before_tool_callback` (design decision 5):
@@ -87,7 +87,7 @@
 - [ ] 3.8 Implement the sender filter as a plain function over the loop's JSON events (design decision 13):
   - drop `direction: "outgoing"` events
   - keep chat only from the four player bots
-  - keep whispers only from `Server`, or from the admin bot's name if the fallback is in use
+  - keep whispers only from `Rcon`, or from the admin bot's name if the fallback is in use
   - label each kept line with the sender's role
   - log removed events as `filtered`
 
@@ -95,11 +95,11 @@
 
 ## 4. Admin supervisor
 
-- [ ] 4.1 Gate test for the whisper path. With one host and RCON working (after 1.4 and 2.3), send `msg <bot> test` over RCON. Verify that the bot's `read_recent_events` in JSON mode shows `channel: "whisper"` and `username: "Server"`, and record the result in design.md decision 7.
+- [x] 4.1 Gate test for the whisper path. With one host and RCON working (after 1.4 and 2.3), send `msg <bot> test` over RCON. Verify that the bot's `read_recent_events` in JSON mode shows `channel: "whisper"` and `username: "Rcon"`, and record the result in design.md decision 7.
   - **If it passes:** RCON is the whisper path.
   - **If it fails:** write the fallback Node.js Mineflayer bot instead. It uses the Mineflayer fork and `minecraft-data` references pinned in mine-ai-mcp's `package.json`, exposes `POST /whisper`, and joins in spectator mode set over RCON. Verify with curl that its whisper reaches a test player.
 - [x] 4.2 Implement `read_team_chat` from the server log watcher's chat lines (5.3), with the sender filter's chat rule. Verify with a test on a sample `latest.log` excerpt that team chat is returned and a human's line is filtered.
-- [ ] 4.3 Implement the remaining admin tools:
+- [x] 4.3 Implement the remaining admin tools:
   - `read_player_status`, which reads the orchestrator's status cache and returns the status with its age
   - `whisper`, with Python validation first: a teammate name, one line, at most 200 characters, no leading `/`, and the cool-down. It then sends exactly `msg <player> <text>` over RCON, or calls the fallback bot.
 
@@ -111,7 +111,7 @@
 - [x] 5.1 Implement the JSONL run logger with record types from design decision 10 and the redaction filter, and verify with a test that a record containing the API key, the RCON password or an `Authorization` header is written redacted
 - [ ] 5.2 Wire intents (rationales), tool calls and results, refusals, chat and whispers from groups 3 and 4 into the logger, and verify that a short run's log links every action to its intent
 - [x] 5.3 Implement the server log watcher (advancements, deaths with cause, chat), and verify with a test against a sample `latest.log` excerpt
-- [ ] 5.4 Implement ladder tracking per the evidence table in design decision 9:
+- [x] 5.4 Implement ladder tracking per the evidence table in design decision 9:
   - advancements
   - a stats poller with `save-all` and `world/stats/<uuid>.json`
   - the RCON end-crystal count in the End, with the step-12 guards

@@ -14,6 +14,8 @@ from pydantic import Field, PrivateAttr
 from mcteam.guards import INFO_TOOLS
 from mcteam.roles import Role
 
+NON_FOREGROUND_TOOLS = INFO_TOOLS | frozenset({"cancel_foreground_action"})
+
 
 class FakeLlm(BaseLlm):
     """ADK BaseLlm subclass replaying scripted LlmResponses offline."""
@@ -102,35 +104,49 @@ def make_fake_toolset(role: Role, state: dict[str, Any] | None = None) -> list[F
             z: int | None = None,
             wait_timeout_ms: int = 5000,
             submission_id: str = "",
+            action_id: str = "",
+            timeout_ms: int = 30_000,
+            reason: str = "",
             response_format: str = "json",
         ) -> dict[str, Any]:
             if tool_name == "view_status":
                 return {
-                    "ok": True,
-                    "bot": role.bot,
-                    "position": dict(shared["position"]),
-                    "health": shared["health"],
-                    "food": shared["food"],
-                    "events": list(shared["events"]),
+                    "action": "view_status",
+                    "durationMs": 1,
+                    "result": {
+                        "situation": {
+                            "vitals": {"health": shared["health"], "food": shared["food"]},
+                            "position": dict(shared["position"]),
+                            "dimension": "overworld",
+                        },
+                    },
                 }
             if tool_name == "wait_for_action":
-                sub_id = shared.pop("unretrieved", None)
-                return {"ok": True, "status": "settled", "submission_id": sub_id or "none"}
+                act_id = shared.pop("unretrieved", None) or action_id or "none"
+                return {"state": "settled", "wakeReason": "settled", "actionId": act_id}
+            if tool_name == "cancel_foreground_action":
+                act_id = action_id or shared.get("unretrieved") or "none"
+                return {"state": "cancellation_requested", "actionId": act_id}
 
-            if tool_name not in INFO_TOOLS and shared.get("unretrieved") is not None:
-                return {"ok": False, "error": "RESULT_NOT_RETRIEVED", "submission_id": shared["unretrieved"]}
+            if tool_name not in NON_FOREGROUND_TOOLS and shared.get("unretrieved") is not None:
+                return {
+                    "state": "refused",
+                    "code": "RESULT_NOT_RETRIEVED",
+                    "error": "No new action started. Call wait_for_action with unretrievedActionId.",
+                    "unretrievedActionId": shared["unretrieved"],
+                }
 
             if tool_name == "send_message":
                 shared["chat"].append({"player": role.bot, "text": message})
-                return {"ok": True, "status": "settled", "sent": message}
+                return {"state": "settled", "wakeReason": "settled", "actionId": "act-msg", "output": {"sent": message}}
 
             if tool_name in shared.get("pending_tools", ()):
                 shared["seq"] += 1
-                sub_id = f"sub-{shared['seq']}"
-                shared["unretrieved"] = sub_id
-                return {"ok": True, "status": "pending", "submission_id": sub_id}
+                act_id = f"act-{shared['seq']}"
+                shared["unretrieved"] = act_id
+                return {"state": "pending", "wakeReason": "timeout", "actionId": act_id}
 
-            return {"ok": True, "tool": tool_name, "status": "settled"}
+            return {"state": "settled", "wakeReason": "settled", "actionId": f"act-{tool_name}"}
 
         _fn.__name__ = tool_name
         _fn.__doc__ = f"Fake mine-ai-mcp tool `{tool_name}` for offline testing."
@@ -149,6 +165,14 @@ def make_fake_read_recent_events(state: dict[str, Any]) -> Callable[..., dict[st
         cursor = int(state["events_cursor"])
         unread = list(events[cursor:])
         state["events_cursor"] = len(events)
-        return {"ok": True, "events": unread}
+        return {
+            "action": "read_recent_events",
+            "durationMs": 1,
+            "result": {
+                "events": unread,
+                "readThroughEventId": state["events_cursor"],
+                "remainingEventCount": 0,
+            },
+        }
 
     return read_recent_events
