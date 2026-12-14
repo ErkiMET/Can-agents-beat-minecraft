@@ -241,9 +241,9 @@ class LadderTracker:
         """Process a parsed `world/stats/<uuid>.json` payload for a bot player."""
         if player not in self.bots:
             return
-        stats = stats_data.get("stats", {})
+        stats = stats_data.get("stats") or {}
         for category, mapping in (("minecraft:crafted", _CRAFTED_STEPS), ("minecraft:picked_up", _PICKED_UP_STEPS)):
-            bucket = stats.get(category, {})
+            bucket = stats.get(category) or {}
             for item, step_num in mapping.items():
                 if bucket.get(item, 0) > 0:
                     self._mark(step_num, player, f"stats:{category}:{item}", elapsed_s)

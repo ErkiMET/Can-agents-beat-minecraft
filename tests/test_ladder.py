@@ -237,6 +237,10 @@ def test_poll_stats_skips_malformed_json_file(tmp_path) -> None:
     stats_dir = world_dir / "stats"
     stats_dir.mkdir(parents=True)
     (stats_dir / f"{offline_uuid('Gunther')}.json").write_text("{truncated", encoding="utf-8")
+    (stats_dir / f"{offline_uuid('Fireboy')}.json").write_text(
+        json.dumps({"stats": None}),
+        encoding="utf-8",
+    )
     (stats_dir / f"{offline_uuid('WillSmith')}.json").write_text(
         json.dumps({"stats": {"minecraft:crafted": {"minecraft:bucket": 1}}}),
         encoding="utf-8",
