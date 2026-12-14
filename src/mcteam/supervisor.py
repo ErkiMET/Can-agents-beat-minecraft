@@ -10,7 +10,7 @@ from typing import Any
 
 from mcteam.log import RunLogger
 from mcteam.runtime import HostManager, default_health_check, health_url
-from mcteam.server_log import ServerLogWatcher
+from mcteam.server_log import JoinEvent, KickEvent, LeaveEvent, ServerLogWatcher
 
 _SESSION_ERROR_NEEDLE = "missing or invalid session"
 
@@ -78,6 +78,8 @@ class BotSupervisor:
         if self.log_watcher is None:
             return
         for event in self.log_watcher.poll_for("supervisor"):
+            if not isinstance(event, (KickEvent, LeaveEvent, JoinEvent)):
+                continue
             player = event.player
             if player not in self._bot_ports:
                 continue

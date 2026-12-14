@@ -10,6 +10,7 @@ from mcteam.server_log import (
     AdvancementEvent,
     ChatEvent,
     DeathEvent,
+    JoinEvent,
     KickEvent,
     LeaveEvent,
     ServerLogWatcher,
@@ -100,7 +101,7 @@ def test_poll_parses_leaves_kicks_chat_and_tails_incrementally(tmp_path: Path) -
     # File doesn't exist yet -> empty list
     assert watcher.poll() == []
 
-    # Initial chunk with a join line (ignored) and a partial trailing line
+    # Initial chunk with a join line and a partial trailing line
     log_path.write_text(
         "[12:05:00] [Server thread/INFO]: Gunther joined the game\n"
         "[12:05:01] [Server thread/INFO]: <Gunther> heading for oak\n"
@@ -110,6 +111,11 @@ def test_poll_parses_leaves_kicks_chat_and_tails_incrementally(tmp_path: Path) -
     )
     first = watcher.poll()
     assert first == [
+        JoinEvent(
+            timestamp="12:05:00",
+            raw="[12:05:00] [Server thread/INFO]: Gunther joined the game",
+            player="Gunther",
+        ),
         ChatEvent(
             timestamp="12:05:01",
             raw="[12:05:01] [Server thread/INFO]: <Gunther> heading for oak",
