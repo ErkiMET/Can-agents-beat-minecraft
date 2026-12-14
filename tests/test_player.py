@@ -689,3 +689,26 @@ def test_extract_tool_error_prefers_inner_code_over_mcp_is_error():
     }
     assert _extract_tool_error(mcp_err) == "BOT_STUCK"
     assert _extract_tool_error({"isError": True}) == "tool_error"
+
+
+def test_async_action_wrapper_clears_pending_on_settled_envelope_with_result():
+    wrapper = AsyncActionWrapper()
+    wrapper.pending_action_id = "act-7"
+    wrapper.after_tool_callback(
+        SimpleNamespace(name="wait_for_action"),
+        {},
+        None,
+        {"state": "settled", "actionId": "act-7", "result": {"collected": 3}},
+    )
+    assert wrapper.pending_action_id is None
+
+
+def test_async_action_wrapper_ignores_retrieval_text_without_code():
+    wrapper = AsyncActionWrapper()
+    out = wrapper.after_tool_callback(
+        SimpleNamespace(name="team_note_read"),
+        {},
+        None,
+        {"state": "settled", "output": {"text": "avoid RESULT_NOT_RETRIEVED loops"}},
+    )
+    assert out is None

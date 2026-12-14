@@ -17,12 +17,11 @@ from google.genai import types
 from mcp.client import streamable_http
 
 from mcteam.context import TURN_RUN_CONFIG, DeathTracker, run_bounded_turn
-from mcteam.guards import INFO_TOOLS, PlayerGuards
+from mcteam.guards import NON_FOREGROUND_TOOLS, PlayerGuards
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, Role
 
 BOT_TO_ROLE: dict[str, str] = {bot: role for role, bot in BOTS.items()}
-NON_FOREGROUND_TOOLS = INFO_TOOLS | frozenset({"cancel_foreground_action"})
 DEFAULT_WAIT_TIMEOUT_MS = 5000
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
@@ -37,7 +36,7 @@ def _unwrap_tool_payload(response: Any) -> Any:
     if isinstance(sc, dict):
         inner = sc.get("response")
         data = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
-    if isinstance(data, dict) and isinstance(data.get("result"), dict):
+    if isinstance(data, dict) and "state" not in data and isinstance(data.get("result"), dict):
         return data["result"]
     return data
 
@@ -98,12 +97,11 @@ class AsyncActionWrapper:
         tool_response: Any,
     ) -> dict[str, Any] | None:
         payload = _unwrap_tool_payload(tool_response)
-        raw_text = json.dumps(tool_response, default=str) if isinstance(tool_response, dict) else str(tool_response)
         is_dict = isinstance(payload, dict)
         state = payload.get("state") if is_dict else None
         code = payload.get("code") if is_dict else None
 
-        if code == "RESULT_NOT_RETRIEVED" or "RESULT_NOT_RETRIEVED" in raw_text:
+        if code == "RESULT_NOT_RETRIEVED":
             action_id = (
                 (payload.get("unretrievedActionId") or payload.get("actionId") if is_dict else None)
                 or self.pending_action_id

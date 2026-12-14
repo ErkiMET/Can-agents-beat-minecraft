@@ -20,6 +20,7 @@ INFO_TOOLS = frozenset({
     "view_status", "view_blocks", "view_frontier", "view_crafting_requirements",
     "wait_for_action", "team_note_read", "team_note_save",
 })
+NON_FOREGROUND_TOOLS = INFO_TOOLS | frozenset({"cancel_foreground_action"})
 MAX_RATIONALE_LEN = 200
 MAX_CHAT_LEN = 200
 # Marks a call LiteLlm dropped for non-JSON arguments; set only by after_model_callback.
