@@ -45,6 +45,7 @@ class PositionSampler:
         self.skipped_count = 0
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self.last_error: Exception | None = None
 
     def discover(self) -> dict[str, Path]:
         """Find `<data-root>/**/bot-data.sqlite` once and cache by bot directory name."""
@@ -56,6 +57,8 @@ class PositionSampler:
         """Verify expected tables and columns exist in every discovered bot database."""
         if not self._db_paths:
             self.discover()
+        if not self._db_paths:
+            raise FileNotFoundError(f"no bot-data.sqlite found under {self.data_root}")
         for bot_id, db_path in self._db_paths.items():
             conn = self._connect_ro(db_path)
             try:
@@ -65,14 +68,14 @@ class PositionSampler:
                 conn.close()
 
     def _check_conn_schema(self, conn: sqlite3.Connection, bot_id: str) -> None:
-        status_cols = {row["name"] for row in conn.execute("PRAGMA table_info(bot_status)").fetchall()}
-        missing_status = [c for c in BOT_STATUS_COLUMNS if c not in status_cols]
-        if missing_status:
-            raise ValueError(f"{bot_id}: bot_status missing columns: {', '.join(missing_status)}")
-        frontier_cols = {row["name"] for row in conn.execute("PRAGMA table_info(frontier_chunks)").fetchall()}
-        missing_frontier = [c for c in FRONTIER_CHUNKS_COLUMNS if c not in frontier_cols]
-        if missing_frontier:
-            raise ValueError(f"{bot_id}: frontier_chunks missing columns: {', '.join(missing_frontier)}")
+        for table, required in (
+            ("bot_status", BOT_STATUS_COLUMNS),
+            ("frontier_chunks", FRONTIER_CHUNKS_COLUMNS),
+        ):
+            cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            missing = [c for c in required if c not in cols]
+            if missing:
+                raise ValueError(f"{bot_id}: {table} missing columns: {', '.join(missing)}")
 
     def _connect_ro(self, db_path: Path) -> sqlite3.Connection:
         uri = f"file:{db_path.resolve()}?mode=ro"
@@ -151,7 +154,15 @@ class PositionSampler:
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            self.sample_once()
+            try:
+                self.sample_once()
+            except ValueError as exc:
+                self.last_error = exc
+                self.logger.log("position", player="sampler", skipped=True, reason=str(exc))
+                return
+            except (sqlite3.Error, OSError) as exc:
+                self.last_error = exc
+                self.logger.log("position", player="sampler", skipped=True, reason=str(exc))
             self._stop_event.wait(self.interval_s)
 
 

@@ -122,55 +122,71 @@ def test_sampler_logs_only_new_frontier_chunks(tmp_path: Path):
     assert explored[2]["chunks"] == ["the_nether|0|1"]
 
 
-def test_sampler_schema_check_fails_on_missing_column(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("statements", "match"),
+    [
+        (
+            [
+                "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL)",
+                "CREATE TABLE frontier_chunks (chunk_key TEXT, dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)",
+            ],
+            "bot_status",
+        ),
+        (
+            [
+                "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL, yaw REAL, health REAL, food INTEGER)",
+                "CREATE TABLE frontier_chunks (dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)",
+            ],
+            "frontier_chunks",
+        ),
+        (
+            [
+                "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL, yaw REAL, health REAL, food INTEGER)",
+            ],
+            "frontier_chunks",
+        ),
+    ],
+)
+def test_sampler_schema_check_fails(tmp_path: Path, statements: list[str], match: str):
+    data_root = tmp_path / "data"
+    db_path = data_root / "world-1" / "bots" / "Fireboy" / "bot-data.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    for stmt in statements:
+        conn.execute(stmt)
+    conn.commit()
+    conn.close()
+
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        sampler = PositionSampler(data_root, logger)
+        with pytest.raises(ValueError, match=match):
+            sampler.check_schema()
+
+
+def test_sampler_check_schema_fails_when_no_databases(tmp_path: Path):
+    with RunLogger(tmp_path / "run.jsonl") as logger:
+        sampler = PositionSampler(tmp_path / "empty", logger)
+        with pytest.raises(FileNotFoundError, match="no bot-data.sqlite"):
+            sampler.check_schema()
+
+
+def test_sampler_run_loop_logs_and_stops_on_schema_error(tmp_path: Path):
     data_root = tmp_path / "data"
     db_path = data_root / "world-1" / "bots" / "Fireboy" / "bot-data.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL)")
-    conn.execute("CREATE TABLE frontier_chunks (chunk_key TEXT, dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)")
     conn.commit()
     conn.close()
 
-    with RunLogger(tmp_path / "run.jsonl") as logger:
-        sampler = PositionSampler(data_root, logger)
-        with pytest.raises(ValueError, match="bot_status"):
-            sampler.check_schema()
+    log_path = tmp_path / "run.jsonl"
+    with RunLogger(log_path) as logger:
+        sampler = PositionSampler(data_root, logger, interval_s=0.01)
+        sampler._run_loop()
 
-
-def test_sampler_schema_check_fails_on_missing_frontier_column(tmp_path: Path):
-    data_root = tmp_path / "data"
-    db_path = data_root / "world-1" / "bots" / "Fireboy" / "bot-data.sqlite"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL, yaw REAL, health REAL, food INTEGER)"
-    )
-    conn.execute("CREATE TABLE frontier_chunks (dimension TEXT, chunk_x INTEGER, chunk_z INTEGER)")
-    conn.commit()
-    conn.close()
-
-    with RunLogger(tmp_path / "run.jsonl") as logger:
-        sampler = PositionSampler(data_root, logger)
-        with pytest.raises(ValueError, match="frontier_chunks"):
-            sampler.check_schema()
-
-
-def test_sampler_schema_check_fails_on_missing_frontier_chunks(tmp_path: Path):
-    data_root = tmp_path / "data"
-    db_path = data_root / "world-1" / "bots" / "Vihreakuula" / "bot-data.sqlite"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE bot_status (dimension TEXT, x REAL, y REAL, z REAL, yaw REAL, health REAL, food INTEGER)"
-    )
-    conn.commit()
-    conn.close()
-
-    with RunLogger(tmp_path / "run.jsonl") as logger:
-        sampler = PositionSampler(data_root, logger)
-        with pytest.raises(ValueError, match="frontier_chunks"):
-            sampler.check_schema()
+    assert isinstance(sampler.last_error, ValueError)
+    records = _read_jsonl(log_path)
+    assert any(r["type"] == "position" and r["player"] == "sampler" and r["skipped"] is True for r in records)
 
 
 def test_sampler_logs_skipped_sample_when_db_locked(tmp_path: Path):
