@@ -36,6 +36,7 @@ class PlayerGuards:
     on_tool_error_callback: Callable[[Any, Any, Any, Exception], dict[str, Any]]
     reset_response: Callable[[], None]
     validate_tool_call: Callable[[str, Any], tuple[dict[str, Any] | None, dict[str, Any] | None]]
+    logger: RunLogger | None = None
 
 
 def make_player_guards(
@@ -44,6 +45,7 @@ def make_player_guards(
     chat_limit: int = 3,
     chat_window_s: float = 10.0,
     clock: Callable[[], float] = time.monotonic,
+    on_intent: Callable[[dict[str, Any]], None] | None = None,
 ) -> PlayerGuards:
     """Build ADK callbacks and tool-call guards for a single role."""
     allowed = role.tools | NOTE_TOOLS
@@ -155,7 +157,7 @@ def make_player_guards(
 
         call_id = getattr(tool_context, "function_call_id", None)
         kind = "info" if tool_name in INFO_TOOLS else "action"
-        logger.log(
+        rec = logger.log(
             "intent",
             player=role.bot,
             role=role.role,
@@ -164,6 +166,8 @@ def make_player_guards(
             rationale=rationale,
             call_id=call_id,
         )
+        if on_intent is not None:
+            on_intent(rec)
         return None
 
     def on_tool_error_callback(tool: Any, args: Any, tool_context: Any, error: Exception) -> dict[str, Any]:
@@ -176,4 +180,5 @@ def make_player_guards(
         on_tool_error_callback=on_tool_error_callback,
         reset_response=reset_response,
         validate_tool_call=validate_tool_call,
+        logger=logger,
     )

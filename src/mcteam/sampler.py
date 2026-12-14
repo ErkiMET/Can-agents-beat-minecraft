@@ -6,7 +6,7 @@ import re
 import sqlite3
 import threading
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -32,12 +32,14 @@ class PositionSampler:
         interval_s: float = 2.0,
         busy_timeout_ms: int = 200,
         bot_names: Mapping[str, str] | None = None,
+        on_position: Callable[[str, str, float, float], None] | None = None,
     ) -> None:
         self.data_root = Path(data_root)
         self.logger = logger
         self.interval_s = interval_s
         self.busy_timeout_ms = busy_timeout_ms
         self.bot_names: dict[str, str] = dict(bot_names or {})
+        self.on_position = on_position
         self._db_paths: dict[str, Path] = {}
         self._checked_bots: set[str] = set()
         self._seen_chunks: dict[str, set[str]] = defaultdict(set)
@@ -84,15 +86,30 @@ class PositionSampler:
         conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
         return conn
 
+    def _resolve_player(self, bot_id: str) -> str:
+        if bot_id in self.bot_names:
+            return self.bot_names[bot_id]
+        for key, name in self.bot_names.items():
+            if bot_id.startswith(f"{key}-"):
+                return name
+        return bot_id
+
     def _needs_discovery(self) -> bool:
-        return not self._db_paths or (bool(self.bot_names) and not set(self.bot_names).issubset(self._db_paths))
+        if not self._db_paths:
+            return True
+        if not self.bot_names:
+            return False
+        return any(
+            key not in self._db_paths and not any(k.startswith(f"{key}-") for k in self._db_paths)
+            for key in self.bot_names
+        )
 
     def sample_once(self) -> None:
         """Read each discovered bot database once and log position records."""
         if self._needs_discovery():
             self.discover()
         for bot_id, db_path in self._db_paths.items():
-            player = self.bot_names.get(bot_id, bot_id)
+            player = self._resolve_player(bot_id)
             self.sample_count += 1
             conn: sqlite3.Connection | None = None
             try:
@@ -114,6 +131,13 @@ class PositionSampler:
                         health=row["health"],
                         food=row["food"],
                     )
+                    if self.on_position is not None and row["dimension"] is not None:
+                        try:
+                            x, z = float(row["x"]), float(row["z"])
+                        except (TypeError, ValueError):
+                            pass
+                        else:
+                            self.on_position(player, str(row["dimension"]), x, z)
                 self._sample_frontier_chunks(conn, bot_id, player)
             except sqlite3.OperationalError as exc:
                 self.skipped_count += 1

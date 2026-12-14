@@ -144,9 +144,8 @@ def filter_events(
     for ev in events:
         if ev.get("type") != "player_message":
             continue
-        payload = ev.get("payload")
-        if not isinstance(payload, dict):
-            continue
+        raw_payload = ev.get("payload")
+        payload = raw_payload if isinstance(raw_payload, dict) else ev
         channel = payload.get("channel")
         if channel not in ("chat", "whisper"):
             continue
@@ -186,6 +185,28 @@ def make_mcp_toolset(role: Role, url: str) -> McpToolset:
     )
 
 
+def _extract_tool_error(response: Any) -> str | None:
+    """Return a concise error string if a tool response indicates failure or refusal."""
+    unwrapped = _unwrap_tool_payload(response)
+    candidates = (unwrapped,) if unwrapped is response else (unwrapped, response)
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        if candidate.get("error"):
+            err = str(candidate["error"])
+            if err.startswith("RESULT_NOT_RETRIEVED"):
+                return "RESULT_NOT_RETRIEVED"
+            return str(candidate["code"]) if candidate.get("code") else err
+        if candidate.get("isError") is True:
+            return str(candidate.get("code") or "tool_error")
+        if candidate.get("ok") is False:
+            return str(candidate.get("reason") or candidate.get("code") or "tool_failed")
+        state = candidate.get("state")
+        if state in ("refused", "failed", "error"):
+            return str(candidate.get("code") or state)
+    return None
+
+
 def create_player_agent(
     role: Role,
     model: Any,
@@ -193,19 +214,88 @@ def create_player_agent(
     guards: PlayerGuards,
     before_model_callback: Callable[..., Any] | None = None,
     async_wrapper: AsyncActionWrapper | None = None,
+    logger: RunLogger | None = None,
 ) -> LlmAgent:
-    """Create an ADK LlmAgent for a player role with guards and async action wrapper."""
+    """Create an ADK LlmAgent for a player role with guards, async action wrapper, and call/result logging."""
     wrapper = async_wrapper or AsyncActionWrapper()
+    run_logger = logger if logger is not None else guards.logger
+
+    before_callbacks: list[Callable[..., Any]] = [guards.before_tool_callback, wrapper.before_tool_callback]
+    after_callback: Callable[..., Any] = wrapper.after_tool_callback
+    on_error_callback: Callable[..., Any] | list[Callable[..., Any]] = guards.on_tool_error_callback
+
+    if run_logger is not None:
+        executed_calls: set[str] = set()
+
+        def _call_key(tool_name: str, tool_context: Any) -> str:
+            cid = getattr(tool_context, "function_call_id", None)
+            return str(cid) if cid is not None else tool_name
+
+        def _log_tool_call(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
+            tool_name = getattr(tool, "name", None) or str(tool)
+            executed_calls.add(_call_key(tool_name, tool_context))
+            run_logger.log(
+                "tool_call",
+                player=role.bot,
+                role=role.role,
+                tool=tool_name,
+                args=dict(args) if isinstance(args, dict) else args,
+                call_id=getattr(tool_context, "function_call_id", None),
+            )
+            return None
+
+        def _after_tool(tool: Any, args: Any, tool_context: Any, tool_response: Any) -> dict[str, Any] | None:
+            tool_name = getattr(tool, "name", None) or str(tool)
+            key = _call_key(tool_name, tool_context)
+            if key not in executed_calls:
+                return None
+            executed_calls.discard(key)
+            override = wrapper.after_tool_callback(tool, args, tool_context, tool_response)
+            effective = override if override is not None else tool_response
+            fields: dict[str, Any] = {
+                "player": role.bot,
+                "role": role.role,
+                "tool": tool_name,
+                "call_id": getattr(tool_context, "function_call_id", None),
+                "result": effective,
+            }
+            err = _extract_tool_error(effective)
+            if err is not None:
+                fields["error"] = err
+            run_logger.log("tool_result", **fields)
+            return override
+
+        def _log_tool_error(tool: Any, args: Any, tool_context: Any, error: Exception) -> dict[str, Any] | None:
+            tool_name = getattr(tool, "name", None) or str(tool)
+            key = _call_key(tool_name, tool_context)
+            if key in executed_calls:
+                executed_calls.discard(key)
+                run_logger.log(
+                    "tool_result",
+                    player=role.bot,
+                    role=role.role,
+                    tool=tool_name,
+                    call_id=getattr(tool_context, "function_call_id", None),
+                    result={"ok": False, "error": str(error)},
+                    error=str(error),
+                )
+                return {"error": str(error)}
+            return None
+
+        before_callbacks.append(_log_tool_call)
+        after_callback = _after_tool
+        on_error_callback = [_log_tool_error, guards.on_tool_error_callback]
+
     return LlmAgent(
         name=role.bot,
         model=model,
         instruction=role.instructions,
         tools=tools,
         before_model_callback=before_model_callback,
-        before_tool_callback=[guards.before_tool_callback, wrapper.before_tool_callback],
+        before_tool_callback=before_callbacks,
         after_model_callback=guards.after_model_callback,
-        after_tool_callback=wrapper.after_tool_callback,
-        on_tool_error_callback=guards.on_tool_error_callback,
+        after_tool_callback=after_callback,
+        on_tool_error_callback=on_error_callback,
     )
 
 
@@ -247,6 +337,7 @@ class PlayerLoop:
         gate: asyncio.Event | None = None,
         on_session_error: Callable[[BaseException], Any] | None = None,
         death_tracker: DeathTracker | None = None,
+        on_status: Callable[[str, Any], None] | None = None,
     ) -> None:
         self.role = role
         self.agent = agent
@@ -262,6 +353,7 @@ class PlayerLoop:
         self.gate = gate
         self.on_session_error = on_session_error
         self.death_tracker = death_tracker if death_tracker is not None else DeathTracker()
+        self.on_status = on_status
         self.latest_chat: list[str] = []
         self.runner = InMemoryRunner(agent=agent, app_name=app_name)
         self._session_id: str | None = None
@@ -304,6 +396,8 @@ class PlayerLoop:
             )
             status = _unwrap_tool_payload(raw_status)
             self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
+            if self.on_status is not None:
+                self.on_status(self.role.bot, status)
 
             if self.agent.before_model_callback is not None:
                 prompt = f"Turn {turn}. Choose your next step and state your intent in the tool's rationale."

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -170,7 +171,7 @@ class AdminSupervisor:
         logger: RunLogger | None = None,
         tracker: DriftTracker | None = None,
         classifier: Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Any] | None = None,
-        correction_writer: Callable[[str, str], str] | None = None,
+        correction_writer: Callable[[str, str], Any] | None = None,
         cadence_s: float = 60.0,
         cooldown_s: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
@@ -195,14 +196,7 @@ class AdminSupervisor:
     def _default_correction(self, player: str, role: str) -> str:
         return f"You are {player} ({role}): return to your role objective."
 
-    def review_once(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Run one batched review over new intents and whisper any player meeting drift threshold."""
-        if not intents or self.classifier is None:
-            return []
-        chat_lines = self.read_team_chat()
-        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
-
-        raw_batch = self.classifier(intents, chat_lines, statuses)
+    def _apply_review_batch(self, raw_batch: Any) -> list[str]:
         items = raw_batch.labels if isinstance(raw_batch, IntentClassificationBatch) else raw_batch
         reviewed_players: list[str] = []
         for item in items:
@@ -214,6 +208,17 @@ class AdminSupervisor:
             self.tracker.record(player, label, team_request=team_request)
             if player not in reviewed_players:
                 reviewed_players.append(player)
+        return reviewed_players
+
+    def review_once(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Run one batched review over new intents and whisper any player meeting drift threshold."""
+        if not intents or self.classifier is None:
+            return []
+        chat_lines = self.read_team_chat()
+        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
+
+        raw_batch = self.classifier(intents, chat_lines, statuses)
+        reviewed_players = self._apply_review_batch(raw_batch)
 
         whispers: list[dict[str, Any]] = []
         for player in reviewed_players:
@@ -227,6 +232,30 @@ class AdminSupervisor:
                 whispers.append(self.whisper(player, text))
         return whispers
 
+    async def review_once_async(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Async variant of `review_once` supporting awaitable classifier and correction_writer."""
+        if not intents or self.classifier is None:
+            return []
+        chat_lines = self.read_team_chat()
+        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
+
+        raw_batch = self.classifier(intents, chat_lines, statuses)
+        if inspect.isawaitable(raw_batch):
+            raw_batch = await raw_batch
+        reviewed_players = self._apply_review_batch(raw_batch)
+
+        whispers: list[dict[str, Any]] = []
+        for player in reviewed_players:
+            if self.tracker.should_correct(player, logger=self.logger):
+                role = BOT_ROLES.get(player, "")
+                if self.correction_writer is not None:
+                    maybe_text = self.correction_writer(player, role)
+                    text = await maybe_text if inspect.isawaitable(maybe_text) else maybe_text
+                else:
+                    text = self._default_correction(player, role)
+                whispers.append(self.whisper(player, text))
+        return whispers
+
     async def run(
         self,
         intent_source: Callable[[], list[dict[str, Any]]],
@@ -237,7 +266,7 @@ class AdminSupervisor:
         while not self.stop_event.is_set():
             if max_reviews is not None and reviews >= max_reviews:
                 break
-            self.review_once(intent_source())
+            await self.review_once_async(intent_source())
             reviews += 1
             if max_reviews is not None and reviews >= max_reviews:
                 break
