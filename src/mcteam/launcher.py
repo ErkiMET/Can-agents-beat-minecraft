@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import math
 import signal
 import threading
@@ -266,12 +267,14 @@ def _parse_admin_batch(raw_text: str) -> IntentClassificationBatch:
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return IntentClassificationBatch(labels=[])
+        data = None
     if isinstance(data, dict) and isinstance(data.get("labels"), list):
         try:
             return IntentClassificationBatch.model_validate(data)
-        except Exception:  # noqa: BLE001
-            return IntentClassificationBatch(labels=[])
+        except ValueError:  # pydantic's ValidationError
+            pass  # falls through to the dropped-batch warning
+    # the raw reply is not logged: it may echo prompt content
+    logging.getLogger(__name__).warning("admin review dropped: unparseable label batch (%d chars)", len(raw_text))
     return IntentClassificationBatch(labels=[])
 
 

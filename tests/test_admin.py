@@ -357,13 +357,14 @@ def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_
     records = _read_jsonl(log_path)
     assert not [r for r in records if r["type"] == "refusal"]
     # the cool-down decision is logged on the drift record itself
-    assert [(r["cooldown_active"], r["triggered"]) for r in records if r["type"] == "drift"] == [
-        (False, False),
-        (False, True),
-        (True, False),
-        (True, False),
-        (True, False),
-        (False, True),
+    # the window is cleared by the t=60 whisper, so t=180 rests on fresh evidence
+    assert [(r["cooldown_active"], r["threshold_met"], r["triggered"]) for r in records if r["type"] == "drift"] == [
+        (False, False, False),
+        (False, True, True),
+        (True, False, False),
+        (True, True, False),
+        (True, True, False),
+        (False, True, True),
     ]
 
 
@@ -397,3 +398,8 @@ def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
     assert "Gathering or farming food, or any other work that belongs to another role, is `off_role`" in (
         build_admin_instructions().replace("\n", " ")
     )
+
+
+def test_whisper_refuses_empty_text() -> None:
+    _, _, whisper = make_admin_tools({}, ServerLogWatcher(Path("none.log")), lambda cmd: cmd)
+    assert whisper("Fireboy", "   ")["reason"] == "empty"

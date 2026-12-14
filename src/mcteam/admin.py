@@ -83,18 +83,23 @@ class DriftTracker:
             raise ValueError(f"invalid drift label: {label!r}")
         self._windows[player].append((label, team_request))
 
+    def clear(self, player: str) -> None:
+        """Forget a player's window after a whisper, so the next one needs fresh evidence."""
+        self._windows.pop(player, None)
+
     def should_correct(
         self,
         player: str,
         *,
         has_team_request: bool = False,
-        cooldown_active: bool = False,
+        in_cooldown: bool = False,
         logger: RunLogger | None = None,
     ) -> bool:
         window = self._windows.get(player, deque())
         off_role_count = sum(1 for lbl, _ in window if lbl == "off_role")
         any_request = has_team_request or any(req for _, req in window)
-        triggered = off_role_count >= self.threshold_m and not any_request and not cooldown_active
+        threshold_met = off_role_count >= self.threshold_m and not any_request
+        triggered = threshold_met and not in_cooldown
         if logger is not None:
             logger.log(
                 "drift",
@@ -104,7 +109,8 @@ class DriftTracker:
                 window_n=self.window_n,
                 threshold_m=self.threshold_m,
                 team_request=any_request,
-                cooldown_active=cooldown_active,
+                cooldown_active=in_cooldown,
+                threshold_met=threshold_met,
                 triggered=triggered,
             )
         return triggered
@@ -224,7 +230,13 @@ class AdminSupervisor:
     def _due(self, player: str) -> bool:
         """Code-side gate: drift threshold met and the player's cool-down has passed."""
         waiting = cooldown_active(self._last_whisper, player, self.clock(), self.cooldown_s)
-        return self.tracker.should_correct(player, cooldown_active=waiting, logger=self.logger)
+        return self.tracker.should_correct(player, in_cooldown=waiting, logger=self.logger)
+
+    def _send(self, player: str, text: str) -> dict[str, Any]:
+        result = self.whisper(player, text)
+        if result.get("ok"):
+            self.tracker.clear(player)
+        return result
 
     def _apply_review_batch(self, raw_batch: Any) -> list[str]:
         items = raw_batch.labels if isinstance(raw_batch, IntentClassificationBatch) else raw_batch
@@ -259,7 +271,7 @@ class AdminSupervisor:
                     if self.correction_writer is not None
                     else self._default_correction(player, role)
                 )
-                whispers.append(self.whisper(player, text))
+                whispers.append(self._send(player, text))
         return whispers
 
     async def review_once_async(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -283,7 +295,7 @@ class AdminSupervisor:
                     text = await maybe_text if inspect.isawaitable(maybe_text) else maybe_text
                 else:
                     text = self._default_correction(player, role)
-                whispers.append(self.whisper(player, text))
+                whispers.append(self._send(player, text))
         return whispers
 
     async def run(
