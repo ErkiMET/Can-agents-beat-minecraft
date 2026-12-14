@@ -168,7 +168,10 @@ def build_digest(log_path: Path | str, summary: dict[str, Any]) -> dict[str, Any
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            rec = json.loads(line)
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:  # a crashed run can leave a truncated last line
+                continue
             rtype = rec.get("type")
 
             if rtype == "refusal":
@@ -198,11 +201,11 @@ def build_digest(log_path: Path | str, summary: dict[str, Any]) -> dict[str, Any
                     for k, v in rec.items()
                     if k not in {"ts", "type", "text", "chat", "notes"}
                 })
-            elif rtype == "llm_call" and rec.get("error"):
+            elif rtype == "llm_call" and (rec.get("error") or rec.get("ok") is False):
                 llm_errors.append({
                     "agent": rec.get("agent"),
-                    "error": mask_locations(str(rec["error"])),
-                    "retries": rec.get("retries", 0),
+                    "error": mask_locations(str(rec.get("error") or "failed")),
+                    "retries": max(int(rec.get("attempt") or 1) - 1, 0),
                 })
             elif rtype == "intent":
                 intents.append({
@@ -239,7 +242,9 @@ class SimStore:
     def save(self) -> None:
         """Persist SIM JSON and generated Markdown journal."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(self.path)  # atomic, so a crash mid-save keeps the old SIM
         self.md_path.parent.mkdir(parents=True, exist_ok=True)
         self.md_path.write_text(self.render_markdown(), encoding="utf-8")
 
@@ -289,6 +294,16 @@ class SimStore:
         problem["attempts"].append(attempt)
         return problem["id"]
 
+    def grade_last_accepted(self, summary: dict[str, Any]) -> dict[str, Any] | None:
+        """Grade the most recent accepted attempt against `summary` and save; None if there is none."""
+        accepted = [a for p in self.data["problems"] for a in p["attempts"] if a["accepted"]]
+        if not accepted:
+            return None
+        attempt = max(accepted, key=lambda a: a["run"])
+        grade_attempt(attempt, summary)
+        self.save()
+        return attempt
+
     def render_markdown(self) -> str:
         """Render a human-readable Markdown journal of all problems and attempts."""
         lines = ["# Self-Improvement Memory (SIM)", ""]
@@ -299,6 +314,7 @@ class SimStore:
                 status = "accepted" if att["accepted"] else "rejected"
                 lines.append(f"### Attempt {i} — {att['run']} ({status}, {att['date']}, {att['model']})")
                 lines.append(f"- **Roles:** {', '.join(att['roles'])}")
+                lines.append(f"- **Edit:** {json.dumps(att['what'], ensure_ascii=False)}")
                 lines.append(f"- **Rationale:** {att['rationale']}")
                 lines.append(f"- **Predicted:** {', '.join(att['predicted']) or 'none'}")
                 lines.append(f"- **Fixed:** {', '.join(att['fixed']) or 'none'}")

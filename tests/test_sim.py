@@ -284,3 +284,36 @@ def test_build_digest_is_location_free_and_keeps_diagnostic_signals(tmp_path: Pa
 
 
 
+
+
+def test_build_digest_skips_truncated_line_and_reads_real_llm_call_fields(tmp_path: Path):
+    log_path = tmp_path / "run.jsonl"
+    with RunLogger(log_path) as logger:
+        logger.log("llm_call", agent="Gunther", ok=False, attempt=3)
+        logger.log("game_event", event="death", player="Gunther", cause="drowning")
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write('{"type": "game_event", "event": "dea')
+
+    digest = build_digest(log_path, {})
+    assert digest["deaths_by_cause"] == {"drowning": 1}
+    assert digest["llm_errors"] == [{"agent": "Gunther", "error": "failed", "retries": 2}]
+
+
+def test_grade_last_accepted_grades_and_persists(tmp_path: Path):
+    store = SimStore(tmp_path / "sim.json")
+    what = {"Gatherer": {"instructions": "x"}}
+    store.append_attempt(
+        problem_id=None, problem_name="p", run="r1", accepted=True, what=what, rationale="r",
+        roles=["Gatherer"], predicted=["deaths.drowning <= 0"], model="m",
+    )
+    store.append_attempt(
+        problem_id="P1", run="r2", accepted=False, what=what, rationale="r",
+        roles=["Gatherer"], predicted=["a <= 1"], model="m",
+    )
+
+    attempt = store.grade_last_accepted({"deaths": {"drowning": 0}})
+    assert attempt is not None
+    assert attempt["run"] == "r1"
+    assert SimStore(tmp_path / "sim.json").data["problems"][0]["attempts"][0]["fixed"] == ["deaths.drowning <= 0"]
+    assert "Gatherer" in (tmp_path / "sim.md").read_text(encoding="utf-8")
+    assert "instructions" in (tmp_path / "sim.md").read_text(encoding="utf-8")
