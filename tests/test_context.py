@@ -345,3 +345,100 @@ def test_death_tracker_sources_dedup_empty_cause_and_per_turn_persistence():
     cb(cast(Any, SimpleNamespace(invocation_id="inv-empty")), req_empty)
     assert req_empty.contents[0].parts is not None
     assert "you died (unknown cause), items dropped at last position" in (req_empty.contents[0].parts[0].text or "")
+
+
+def test_bounded_prompt_requires_tool_call_on_turn_start_and_relaxes_after_tool_use():
+    role = _gatherer()
+
+    def view_status(rationale: str = "") -> dict[str, Any]:
+        return {"ok": True}
+
+    cb = make_bounded_prompt_callback(
+        role=role,
+        status_fn=lambda: {"health": 20, "food": 20, "dimension": "overworld", "position": {"x": 0, "y": 64, "z": 0}},
+        notes_fn=list,
+        chat_fn=list,
+    )
+    llm = _RecordingFakeLlm(
+        responses=[
+            FakeLlm.tool_call_response("view_status", {"rationale": "Check status"}),
+            FakeLlm.text_response("Checked status."),
+            FakeLlm.tool_call_response("view_status", {"rationale": "Check again"}),
+            FakeLlm.text_response("Done."),
+        ]
+    )
+    agent = Agent(
+        name=role.bot,
+        model=llm,
+        instruction=role.instructions,
+        tools=[view_status],
+        before_model_callback=cb,
+    )
+
+    async def _run() -> None:
+        runner = InMemoryRunner(agent=agent, app_name="test-tool-mode")
+        session = await runner.session_service.create_session(app_name="test-tool-mode", user_id="u")
+        for turn_text in ("Turn 1", "Turn 2"):
+            await run_bounded_turn(
+                runner,
+                user_id="u",
+                session_id=session.id,
+                new_message=types.Content(role="user", parts=[types.Part(text=turn_text)]),
+            )
+
+    asyncio.run(_run())
+
+    assert len(llm.recorded_requests) == 4
+    modes = [
+        req.config.tool_config.function_calling_config.mode
+        if req.config and req.config.tool_config and req.config.tool_config.function_calling_config
+        else None
+        for req in llm.recorded_requests
+    ]
+    assert modes == [
+        types.FunctionCallingConfigMode.ANY,
+        types.FunctionCallingConfigMode.AUTO,
+        types.FunctionCallingConfigMode.ANY,
+        types.FunctionCallingConfigMode.AUTO,
+    ]
+
+
+def test_bounded_prompt_drops_prior_text_only_turns_but_keeps_tool_turns_and_current():
+    role = _gatherer()
+    cb = make_bounded_prompt_callback(
+        role=role,
+        status_fn=lambda: {"health": 20, "food": 20, "dimension": "overworld", "position": {"x": 0, "y": 64, "z": 0}},
+        notes_fn=list,
+        chat_fn=list,
+        max_turns=8,
+    )
+    req = LlmRequest(
+        contents=[
+            types.Content(role="user", parts=[types.Part(text="Turn 1")]),
+            types.Content(role="model", parts=[types.Part(text="Let")]),
+            types.Content(role="user", parts=[types.Part(text="Turn 2")]),
+            types.Content(
+                role="model",
+                parts=[types.Part(function_call=types.FunctionCall(name="view_status", args={"rationale": "Check"}))],
+            ),
+            types.Content(
+                role="user",
+                parts=[types.Part(function_response=types.FunctionResponse(name="view_status", response={"ok": True}))],
+            ),
+            types.Content(role="model", parts=[types.Part(text="Checked.")]),
+            types.Content(role="user", parts=[types.Part(text="Turn 3")]),
+            types.Content(role="model", parts=[types.Part(text="I")]),
+            types.Content(role="user", parts=[types.Part(text="Turn 4")]),
+        ]
+    )
+    cb(cast(Any, SimpleNamespace(invocation_id="inv-drop")), req)
+
+    texts = [p.text for c in req.contents for p in (c.parts or []) if p.text]
+    assert "Turn 1" not in texts
+    assert "Let" not in texts
+    assert "Turn 3" not in texts
+    assert "I" not in texts
+    assert "Turn 2" in texts
+    assert "Turn 4" in texts
+    assert any(p.function_call is not None for c in req.contents for p in (c.parts or []))
+

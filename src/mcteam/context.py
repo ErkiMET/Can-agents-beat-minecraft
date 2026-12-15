@@ -162,6 +162,14 @@ def _is_turn_boundary(content: types.Content) -> bool:
     return not parts or not all(p.function_response is not None for p in parts)
 
 
+def _turn_has_tool_use(turn: list[types.Content]) -> bool:
+    return any(
+        part.function_call is not None or part.function_response is not None
+        for content in turn
+        for part in (content.parts or [])
+    )
+
+
 def _shorten_one_line(value: Any, max_chars: int) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str) if isinstance(value, (dict, list)) else str(value)
     one_line = " ".join(text.split())
@@ -229,7 +237,21 @@ def make_bounded_prompt_callback(
             else:
                 turns[-1].append(content)
 
-        kept_turns = turns[-max_turns:] if max_turns > 0 else []
+        # Require a tool call on the first LLM call of a turn (and drop prior text-only turns)
+        # so weak models cannot lock the sliding window into a short-text degeneration loop.
+        current_needs_tool = bool(turns) and not _turn_has_tool_use(turns[-1])
+        llm_request.config.tool_config = types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode=(
+                    types.FunctionCallingConfigMode.ANY
+                    if current_needs_tool
+                    else types.FunctionCallingConfigMode.AUTO
+                )
+            )
+        )
+
+        useful_turns = [t for t in turns[:-1] if _turn_has_tool_use(t)] + turns[-1:] if turns else []
+        kept_turns = useful_turns[-max_turns:] if max_turns > 0 else []
         trimmed_contents: list[types.Content] = [
             types.Content(role="user", parts=[types.Part(text=header)])
         ]
