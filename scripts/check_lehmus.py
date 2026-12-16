@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import urllib.request
+from typing import Any, cast
 
 TRIALS = 10
 NEEDED = 9
@@ -69,7 +70,7 @@ async def check_mcp(model) -> bool:
 
     # The host's tools/list is over the SDK's 1 MB SSE event limit, and ADK cannot pass the setting.
     # shortcut: patches the SDK default, move into the player toolset factory in task 3.2.
-    streamable_http.streamable_http_client.__wrapped__.__kwdefaults__["max_sse_event_size"] = None
+    cast(Any, streamable_http.streamable_http_client).__wrapped__.__kwdefaults__["max_sse_event_size"] = None
     url = os.environ.get("MCP_URL", "http://127.0.0.1:25575/mcp")
     def read_position():
         with urllib.request.urlopen(url.removesuffix("/mcp") + "/health", timeout=5) as r:

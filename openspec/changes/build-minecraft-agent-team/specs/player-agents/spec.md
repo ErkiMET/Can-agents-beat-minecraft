@@ -7,7 +7,7 @@ Defines the four role-bound player agents that play the game through mine-ai-mcp
 ## ADDED Requirements
 
 ### Requirement: Four players with fixed roles
-The system SHALL run four player agents, each bound to one fixed role: Gatherer, Miner-Smith, Portal-Nether or Pearls-Navigator. They play as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`, in that order. Each role's instructions state its responsibilities on the 13-step ladder and the shared goal of defeating the Ender Dragon. They also list every teammate's bot name and role. Bot names SHALL be 3–16 characters of `[A-Za-z0-9_]`, all different, and SHALL NOT be `Server` or `Rcon`, a name suggesting special powers, or a Minecraft entity, block or item name.
+The system SHALL run four player agents bound to fixed roles — Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`) and Pearls-Navigator (`Vihreakuula`). Each role's instructions SHALL state its 13-step ladder duties, the shared Ender Dragon goal, and every teammate's name and role. Bot names SHALL be unique, 3–16 chars of `[A-Za-z0-9_]`, and SHALL NOT be `Server`, `Rcon`, a special-power name, or a Minecraft entity, block or item name.
 
 #### Scenario: Roles are assigned at start
 - **WHEN** a run starts
@@ -22,12 +22,7 @@ The system SHALL run four player agents, each bound to one fixed role: Gatherer,
 - **THEN** every player's instructions allow it to work on the crystals and the dragon regardless of its role
 
 ### Requirement: Per-role tool access
-Each player SHALL be offered only the mine-ai-mcp tools listed for its role. Every role gets the common tools it needs to observe, move, survive, build basics, hand over items and travel through portals. Specialised ladder actions are given only to the role that owns them. A call to any other tool SHALL be refused without reaching the game. Role tool lists SHALL always be a subset of a fixed pool of allowed tools defined in code. These are never in the pool:
-- `debug_*` and `raw_action`
-- `note_save` and `note_read`
-- `read_recent_events`, which only the player loop calls
-- `query_bot_data`
-- `set_survival_policy`
+Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (observe, move, survive, build basics, hand over items, use portals) plus its role-specific ladder actions. Any other tool call SHALL be refused before reaching the game. Role tool lists SHALL be a subset of a fixed code-defined pool that excludes `debug_*`, `raw_action`, `note_save`, `note_read`, `read_recent_events` (loop-only), `query_bot_data`, and `set_survival_policy`.
 
 #### Scenario: Excluded tool cannot be added
 - **WHEN** a harness or configuration change adds `raw_action` to a role's tool list
@@ -37,6 +32,10 @@ Each player SHALL be offered only the mine-ai-mcp tools listed for its role. Eve
 - **GIVEN** the Gatherer's tool list does not include `smelt_item`
 - **WHEN** the Gatherer's model calls `smelt_item`
 - **THEN** the call is refused with an error naming the allowed tools, and nothing happens in the game
+
+#### Scenario: Portal-Nether smelts its own iron
+- **WHEN** the Portal-Nether player needs an iron ingot for flint and steel
+- **THEN** `smelt_item` is among its offered tools
 
 #### Scenario: Every role can enter the End
 - **WHEN** the team is ready to enter the End

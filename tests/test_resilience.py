@@ -211,3 +211,108 @@ def test_llm_limiter_logs_token_counts_from_usage_metadata(tmp_path: Path):
     assert llm_calls[0]["input_tokens"] == 120
     assert llm_calls[0]["output_tokens"] == 35
     assert llm_calls[0]["total_tokens"] == 155
+
+
+def test_llm_limiter_splits_queue_wait_ms_and_inference_ms_under_contention(tmp_path: Path):
+    now = [10.0]
+    logger = RunLogger(tmp_path / "run.jsonl")
+    limiter = LlmLimiter(max_concurrent=1, logger=logger, clock_fn=lambda: now[0])
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def _first_call() -> str:
+        first_entered.set()
+        await release_first.wait()
+        now[0] += 0.15  # 150 ms inference
+        return "first"
+
+    async def _second_call() -> str:
+        now[0] += 0.08  # 80 ms inference
+        return "second"
+
+    async def _run() -> list[str]:
+        t1 = asyncio.create_task(limiter.call(_first_call, agent="Admin"))
+        await first_entered.wait()
+        t2 = asyncio.create_task(limiter.call(_second_call, agent="Gunther"))
+        # Let t2 reach `async with self.semaphore:` and block at t=10.0.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        release_first.set()
+        return list(await asyncio.gather(t1, t2))
+
+    results = asyncio.run(_run())
+    logger.close()
+
+    assert results == ["first", "second"]
+    by_agent = {r["agent"]: r for r in _read_records(tmp_path, "llm_call")}
+    assert by_agent["Admin"]["queue_wait_ms"] == 0.0
+    assert by_agent["Admin"]["inference_ms"] == 150.0
+    assert by_agent["Admin"]["duration_ms"] == 150.0
+
+    assert by_agent["Gunther"]["queue_wait_ms"] == 150.0
+    assert by_agent["Gunther"]["inference_ms"] == 80.0
+    assert by_agent["Gunther"]["duration_ms"] == 230.0
+
+
+def test_llm_limiter_logs_queue_wait_and_inference_on_failure(tmp_path: Path):
+    now = [0.0]
+    logger = RunLogger(tmp_path / "run.jsonl")
+    limiter = LlmLimiter(max_concurrent=1, max_attempts=1, logger=logger, clock_fn=lambda: now[0])
+
+    async def _fail() -> str:
+        now[0] += 0.04
+        raise _HttpStatusError(400, "bad request")
+
+    with pytest.raises(_HttpStatusError):
+        asyncio.run(limiter.call(_fail, agent="Fireboy"))
+    logger.close()
+
+    (record,) = _read_records(tmp_path, "llm_call")
+    assert record["ok"] is False
+    assert record["queue_wait_ms"] == 0.0
+    assert record["inference_ms"] == 40.0
+    assert record["duration_ms"] == 40.0
+
+
+def _log_one_response(tmp_path: Path, resp, output_tokens: int) -> dict:
+    logger = RunLogger(tmp_path / "run.jsonl")
+    limiter = LlmLimiter(logger=logger)
+    resp.usage_metadata = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=21000,
+        candidates_token_count=output_tokens,
+        total_token_count=21000 + output_tokens,
+    )
+    wrapped = limiter.wrap_llm(FakeLlm(responses=[resp]), agent="Fireboy")
+
+    async def _invoke() -> None:
+        async for _ in wrapped.generate_content_async(LlmRequest(contents=[])):
+            pass
+
+    asyncio.run(_invoke())
+    logger.close()
+    (record,) = _read_records(tmp_path, "llm_call")
+    return record
+
+
+def test_llm_limiter_logs_response_preview_for_near_empty_output(tmp_path: Path):
+    record = _log_one_response(tmp_path, FakeLlm.text_response("</s>"), output_tokens=2)
+
+    assert record["finish_reason"] == "none"
+    assert record["response_preview"] == "'</s>'"
+    assert "queue_wait_ms" in record
+    assert "inference_ms" in record
+
+
+def test_llm_limiter_logs_finish_reason_and_empty_preview_for_cutoff_response(tmp_path: Path):
+    resp = FakeLlm.malformed_call_response("collect_block", cut_off=True)
+    record = _log_one_response(tmp_path, resp, output_tokens=5)
+
+    assert record["finish_reason"] == "MAX_TOKENS"
+    assert "error:" in record["response_preview"]
+
+
+def test_llm_limiter_omits_response_preview_for_normal_output(tmp_path: Path):
+    record = _log_one_response(tmp_path, FakeLlm.text_response("a normal reply"), output_tokens=35)
+
+    assert "response_preview" not in record
+    assert "finish_reason" not in record

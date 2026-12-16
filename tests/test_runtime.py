@@ -319,11 +319,65 @@ def test_host_manager_stops_all_started_hosts_when_one_fails(tmp_path):
         health_check=lambda url: True,
         startup_timeout=1.0,
         poll_interval=0.0,
+        retry_backoff_s=0.0,
     )
-    with pytest.raises(RuntimeError, match="WillSmith"):
+    with pytest.raises(RuntimeError, match="WillSmith.*3 attempts"):
         mgr.start([("Gunther", 25575), ("WillSmith", 25576), ("Fireboy", 25577)])
 
-    assert len(procs) == 2
+    assert len(procs) == 4  # Gunther once, WillSmith three times; Fireboy never
+    assert procs[0].terminated
+    assert mgr.procs == []
+
+
+def test_host_manager_retries_a_host_that_fails_to_start(tmp_path, capsys):
+    procs = []
+
+    def fake_runner(cmd, **kwargs):
+        return type("Res", (), {"stdout": f"{PINNED_COMMIT}\n", "returncode": 0})()
+
+    def fake_popen(cmd, **kwargs):
+        p = _FakeProc()
+        if not procs:
+            p.returncode = 1
+        procs.append(p)
+        return p
+
+    mgr = HostManager(
+        tmp_path / "mine-ai-mcp",
+        data_root=tmp_path / "run-data",
+        runner=fake_runner,
+        popen=fake_popen,
+        health_check=lambda url: True,
+        startup_timeout=1.0,
+        poll_interval=0.0,
+        retry_backoff_s=0.0,
+    )
+    mgr.start([("Gunther", 25575)])
+
+    assert mgr.procs == [("Gunther", procs[1])]
+    assert "attempt 1/3" in capsys.readouterr().err
+
+
+def test_host_manager_stop_ends_a_retry_in_progress(tmp_path):
+    procs = []
+
+    def fake_popen(cmd, **kwargs):
+        p = _FakeProc()
+        procs.append(p)
+        mgr.stop()  # teardown arriving while a restart thread is still starting a host
+        return p
+
+    mgr = HostManager(
+        tmp_path / "mine-ai-mcp",
+        data_root=tmp_path / "run-data",
+        popen=fake_popen,
+        health_check=lambda url: True,
+        retry_backoff_s=0.0,
+    )
+    with pytest.raises(RuntimeError, match="stopped"):
+        mgr.restart_host("Gunther", 25575)
+
+    assert len(procs) == 1
     assert procs[0].terminated
     assert mgr.procs == []
 

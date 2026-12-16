@@ -317,3 +317,121 @@ def test_grade_last_accepted_grades_and_persists(tmp_path: Path):
     assert SimStore(tmp_path / "sim.json").data["problems"][0]["attempts"][0]["fixed"] == ["deaths.drowning <= 0"]
     assert "Gatherer" in (tmp_path / "sim.md").read_text(encoding="utf-8")
     assert "instructions" in (tmp_path / "sim.md").read_text(encoding="utf-8")
+
+
+def test_build_digest_enriches_tool_errors_with_masked_code(tmp_path: Path):
+    log_path = tmp_path / "run.jsonl"
+    with RunLogger(log_path) as logger:
+        logger.log(
+            "tool_result",
+            player="WillSmith",
+            role="Miner-Smith",
+            tool="collect_block",
+            error="tool_error",
+            result={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "**Observed stop:** [NO_REACHABLE_MATCHING_TARGETS] oak_log at -62, 69, -1 unreachable",
+                    }
+                ]
+            },
+        )
+        logger.log(
+            "tool_result",
+            player="Fireboy",
+            role="Portal-Nether",
+            tool="wait_for_action",
+            error="tool_error",
+            result={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "**Observed stop:** 5 routes stopped; last position -53,71,-14, stance=airborne.",
+                    }
+                ]
+            },
+        )
+        logger.log(
+            "tool_result",
+            player="Gunther",
+            role="Gatherer",
+            tool="pick_up_items",
+            error="tool_error",
+            result={"content": [{"type": "text", "text": "MCP error -32602: Invalid arguments for tool pick_up_items"}]},
+        )
+        logger.log(
+            "tool_result",
+            player="Gunther",
+            role="Gatherer",
+            tool="navigate",
+            error="failed near 120 64 -340",
+        )
+
+    digest = build_digest(log_path, {})
+    serialized = json.dumps(digest)
+    assert "-62, 69, -1" not in serialized
+    assert "120 64 -340" not in serialized
+
+    assert [e["code"] for e in digest["tool_errors"]] == [
+        "NO_REACHABLE_MATCHING_TARGETS",
+        "STANCE_AIRBORNE",
+        "INVALID_ARGUMENTS",
+        "failed near [LOCATION]",
+    ]
+    # Existing fields preserved
+    assert digest["tool_errors"][0]["player"] == "WillSmith"
+    assert digest["tool_errors"][0]["role"] == "Miner-Smith"
+    assert digest["tool_errors"][0]["tool"] == "collect_block"
+    assert digest["tool_errors"][0]["error"] == "tool_error"
+
+
+def test_validate_and_grade_rates_time_budget_and_by_code(tmp_path: Path):
+    from mcteam.optimizer import _metric_keys
+    from mcteam.summary import build_summary
+
+    run1_log = tmp_path / "run1.jsonl"
+    with RunLogger(run1_log) as logger:
+        for _ in range(4):
+            logger.log("game_event", event="death", player="WillSmith", cause="zombie")
+        logger.log(
+            "tool_result",
+            player="WillSmith",
+            role="Miner-Smith",
+            tool="collect_block",
+            error="tool_error",
+            result={"content": [{"type": "text", "text": "**Observed stop:** No stable stance; stance=airborne"}]},
+        )
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=1_440_000.0)
+    run1_summary = build_summary(run1_log, duration_s=1800.0, end_reason="time_box", sim_enabled=True)
+
+    edit = _valid_edit(
+        predicted=[
+            "rates.deaths_per_hour <= 5.0",
+            "rates.failed_tool_calls_per_hour <= 1.0",
+            "time_budget.WillSmith.llm_time_pct < 50.0",
+            "failed_tool_calls.by_code.STANCE_AIRBORNE == 0",
+        ]
+    )
+    validate_edit(edit, _metric_keys(run1_summary))
+
+    # Next run is 60 min (2x duration) with 4 deaths (same raw count, HALF the hourly rate) and 0 STANCE_AIRBORNE
+    run2_log = tmp_path / "run2.jsonl"
+    with RunLogger(run2_log) as logger:
+        for _ in range(4):
+            logger.log("game_event", event="death", player="WillSmith", cause="zombie")
+        logger.log(
+            "tool_result",
+            player="WillSmith",
+            role="Miner-Smith",
+            tool="place_block",
+            error="tool_error",
+            result={"content": [{"type": "text", "text": "**Observed stop:** [PLACE_FAILED] air"}]},
+        )
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=1_080_000.0)
+    run2_summary = build_summary(run2_log, duration_s=3600.0, end_reason="time_box", sim_enabled=True)
+
+    attempt = {"run": "run-001", "accepted": True, "predicted": edit["predicted"], "fixed": [], "missed": []}
+    grade_attempt(attempt, run2_summary)
+    assert attempt["fixed"] == edit["predicted"]
+    assert attempt["missed"] == []

@@ -5,6 +5,7 @@ import pytest
 
 _path = Path(__file__).parent.parent / "scripts" / "check_lehmus.py"
 _spec = importlib.util.spec_from_file_location("check_lehmus", _path)
+assert _spec is not None and _spec.loader is not None
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 

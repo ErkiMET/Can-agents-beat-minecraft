@@ -39,10 +39,10 @@ def test_dry_run_runs_all_7_agents_offline_and_links_intents_to_actions(tmp_path
     result: RunResult = asyncio.run(
         run_team(
             root=tmp_path,
-            minutes=0.015,
+            minutes=0.035,
             sim_enabled=True,
             dry_run=True,
-            turn_delay_s=0.05,
+            turn_delay_s=0.02,
             admin_cadence_s=0.1,
         )
     )
@@ -373,33 +373,39 @@ def test_player_prompt_receives_filtered_chat_and_whispers(tmp_path: Path) -> No
     _copy_harness(tmp_path)
     seen_prompts: dict[str, list[str]] = {}
 
-    class RecordingLlm(FakeLlm):
-        def __init__(self, agent_name: str) -> None:
-            super().__init__(responses=[FakeLlm.text_response("ok")])
-            self._agent_name = agent_name
+    async def _run() -> None:
+        interrupt_event = asyncio.Event()
 
-        async def generate_content_async(self, llm_request: Any, stream: bool = False):  # type: ignore[override]
-            parts = [
-                p.text
-                for c in (llm_request.contents or [])
-                for p in (c.parts or [])
-                if getattr(p, "text", None)
-            ]
-            seen_prompts.setdefault(self._agent_name, []).append("\n".join(parts))
-            async for resp in super().generate_content_async(llm_request, stream=stream):
-                yield resp
+        class RecordingLlm(FakeLlm):
+            def __init__(self, agent_name: str) -> None:
+                super().__init__(responses=[FakeLlm.text_response("ok")])
+                self._agent_name = agent_name
 
-    asyncio.run(
-        run_team(
+            async def generate_content_async(self, llm_request: Any, stream: bool = False):  # type: ignore[override]
+                parts = [
+                    p.text
+                    for c in (llm_request.contents or [])
+                    for p in (c.parts or [])
+                    if getattr(p, "text", None)
+                ]
+                seen_prompts.setdefault(self._agent_name, []).append("\n".join(parts))
+                if self._agent_name == "Gunther":
+                    interrupt_event.set()
+                async for resp in super().generate_content_async(llm_request, stream=stream):
+                    yield resp
+
+        await run_team(
             root=tmp_path,
-            minutes=0.01,
+            minutes=0.1,
             sim_enabled=False,
             dry_run=True,
             turn_delay_s=0.05,
             admin_cadence_s=0.5,
+            interrupt_event=interrupt_event,
             llm_factory=RecordingLlm,
         )
-    )
+
+    asyncio.run(_run())
 
     gunther_prompts = "\n".join(seen_prompts.get("Gunther", []))
     assert "Stay focused on Gatherer" in gunther_prompts
@@ -429,46 +435,51 @@ def test_admin_prompt_includes_player_status_payloads(tmp_path: Path) -> None:
     _copy_harness(tmp_path)
     admin_prompts: list[str] = []
 
-    class CapturingLlm(FakeLlm):
-        def __init__(self, name: str) -> None:
-            responses = (
-                [FakeLlm.text_response('{"labels": []}')]
-                if name == "Admin"
-                else [
-                    FakeLlm.tool_call_response("view_status", {"rationale": "Check vitals"}),
-                    FakeLlm.text_response("ok"),
-                ]
-            )
-            super().__init__(responses=responses)
-            self._name = name
+    async def _run() -> None:
+        interrupt_event = asyncio.Event()
 
-        async def generate_content_async(self, llm_request: Any, stream: bool = False):  # type: ignore[override]
-            if self._name == "Admin":
-                text = "\n".join(
-                    p.text for c in (llm_request.contents or []) for p in (c.parts or []) if getattr(p, "text", None)
+        class CapturingLlm(FakeLlm):
+            def __init__(self, name: str) -> None:
+                responses = (
+                    [FakeLlm.text_response('{"labels": []}')]
+                    if name == "Admin"
+                    else [
+                        FakeLlm.tool_call_response("view_status", {"rationale": "Check vitals"}),
+                        FakeLlm.text_response("ok"),
+                    ]
                 )
-                admin_prompts.append(text)
-            async for resp in super().generate_content_async(llm_request, stream=stream):
-                yield resp
+                super().__init__(responses=responses)
+                self._name = name
 
-    asyncio.run(
-        run_team(
+            async def generate_content_async(self, llm_request: Any, stream: bool = False):
+                if self._name == "Admin":
+                    text = "\n".join(
+                        p.text for c in (llm_request.contents or []) for p in (c.parts or []) if getattr(p, "text", None)
+                    )
+                    admin_prompts.append(text)
+                    interrupt_event.set()
+                async for resp in super().generate_content_async(llm_request, stream=stream):
+                    yield resp
+
+        await run_team(
             root=tmp_path,
-            minutes=0.01,
+            minutes=0.1,
             sim_enabled=False,
             dry_run=True,
             turn_delay_s=0.02,
             admin_cadence_s=0.05,
+            interrupt_event=interrupt_event,
             llm_factory=CapturingLlm,
         )
-    )
+
+    asyncio.run(_run())
     assert any('"statuses"' in p and '"health"' in p for p in admin_prompts)
 
 
 def test_mcp_observer_enters_and_exits_in_same_task_across_cross_task_close(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import asynccontextmanager
 
-    from mcteam import launcher
+    from mcteam import session
 
     enter_exit_tasks: list[asyncio.Task[Any] | None] = []
 
@@ -496,11 +507,11 @@ def test_mcp_observer_enters_and_exits_in_same_task_across_cross_task_close(monk
         async def call_tool(self, name: str, _args: dict[str, Any]) -> Any:
             return type("Res", (), {"structured_content": {"tool": name}, "content": ()})()
 
-    monkeypatch.setattr(launcher.streamable_http, "streamable_http_client", fake_http_client)
-    monkeypatch.setattr(launcher, "ClientSession", FakeSession)
+    monkeypatch.setattr(session.streamable_http, "streamable_http_client", fake_http_client)
+    monkeypatch.setattr(session, "ClientSession", FakeSession)
 
     async def _run() -> None:
-        obs = launcher._McpObserver("http://127.0.0.1:19999/mcp")
+        obs = session._McpObserver("http://127.0.0.1:19999/mcp")
         res = await asyncio.create_task(obs.view_status())
         assert res == {"structuredContent": {"tool": "view_status"}}
         await obs.close()
@@ -525,3 +536,101 @@ def test_run_start_snapshots_sim_when_on_and_omits_it_for_baseline(tmp_path: Pat
 
     assert _run_start(tmp_path, sim_enabled=True)["sim"] == {"next_id": 2, "problems": [{"id": 1}]}
     assert _run_start(tmp_path, sim_enabled=False)["sim"] is None
+
+
+def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcteam import launcher as launcher_mod
+    from mcteam.session import FakeBotSession
+
+    _copy_harness(tmp_path)
+    admin_prompts: list[str] = []
+
+    class BloatedFakeBotSession(FakeBotSession):
+        async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
+            return {
+                "action": "view_status",
+                "durationMs": 1,
+                "result": {
+                    "situation": {
+                        "vitals": {"health": 18, "food": 16},
+                        "position": {"x": 12, "y": 64, "z": -8, "onGround": True},
+                        "dimension": "overworld",
+                        "inventory": {"stacks": [{"name": "oak_log", "count": 5}]},
+                        "endFight": {"huge": "x" * 2000},
+                        "survivalPolicy": {"retreat": True},
+                        "nearby": {"hostiles": [{"name": "zombie", "distance": 9}]},
+                    }
+                },
+            }
+
+    monkeypatch.setattr(
+        launcher_mod,
+        "create_bot_session",
+        lambda role, *, use_fake, fake_state=None: BloatedFakeBotSession(role, state=fake_state),
+    )
+
+    async def _run() -> RunResult:
+        interrupt_event = asyncio.Event()
+
+        class AdminTestLlm(FakeLlm):
+            def __init__(self, name: str) -> None:
+                if name == "Admin":
+                    responses = [
+                        FakeLlm.text_response("Sorry, api_key=supersecret123 cannot parse right now"),
+                        FakeLlm.text_response(
+                            'Sure! Here are the labels: {"labels": [{"player": "Gunther", "label": "in_role", "team_request": false}]}'
+                        ),
+                    ]
+                else:
+                    responses = [
+                        FakeLlm.tool_call_response("view_status", {"rationale": "Check vitals"}),
+                        FakeLlm.text_response("ok"),
+                    ]
+                super().__init__(responses=responses)
+                self._name = name
+
+            async def generate_content_async(self, llm_request: Any, stream: bool = False):
+                if self._name == "Admin":
+                    text = "\n".join(
+                        p.text for c in (llm_request.contents or []) for p in (c.parts or []) if getattr(p, "text", None)
+                    )
+                    admin_prompts.append(text)
+                    async for resp in super().generate_content_async(llm_request, stream=stream):
+                        yield resp
+                    if len(admin_prompts) >= 2:
+                        asyncio.get_running_loop().call_later(0.1, interrupt_event.set)
+                else:
+                    resp = self.responses[self._index % len(self.responses)]
+                    self._index += 1
+                    yield resp
+
+        return await run_team(
+            root=tmp_path,
+            minutes=0.1,
+            sim_enabled=False,
+            dry_run=True,
+            turn_delay_s=0.02,
+            admin_cadence_s=0.05,
+            interrupt_event=interrupt_event,
+            llm_factory=AdminTestLlm,
+        )
+
+    result = asyncio.run(_run())
+
+    assert admin_prompts
+    # Admin prompt gets compact projected status without bloated raw blobs.
+    assert any('"statuses"' in p and '"health": 18' in p and "oak_log x 5" in p for p in admin_prompts)
+    assert all("endFight" not in p and "survivalPolicy" not in p for p in admin_prompts)
+
+    records = _read_records(result.log_path)
+    dropped = [r for r in records if r["type"] == "recovery" and r.get("reason") == "admin_batch_dropped"]
+    assert dropped
+    assert dropped[0]["agent"] == "Admin"
+    assert dropped[0]["raw_len"] > 0
+    assert "supersecret123" not in dropped[0]["preview"]
+    assert "[REDACTED]" in dropped[0]["preview"]
+    # Second review with prose-wrapped JSON parsed cleanly and recorded drift.
+    drifts = [r for r in records if r["type"] == "drift" and r.get("player") == "Gunther"]
+    assert drifts

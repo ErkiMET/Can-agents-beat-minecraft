@@ -1,7 +1,10 @@
 """Role definitions, the allowed-tool pool and the harness loader (task 3.1, design decision 3)."""
 
+from __future__ import annotations
+
 import json
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +19,7 @@ PORTAL_ENTRY = frozenset({"enter_nether_portal", "enter_end_portal"})
 SPECIAL = {
     "Gatherer": frozenset(),
     "Miner-Smith": frozenset({"smelt_item", "use_bucket"}),
-    "Portal-Nether": frozenset({"use_bucket", "build_structure", "activate_portal"}),
+    "Portal-Nether": frozenset({"smelt_item", "use_bucket", "build_structure", "activate_portal"}),
     "Pearls-Navigator": frozenset({"barter", "locate_stronghold"}),
 }
 POOL = COMMON | END_GAME | frozenset().union(*SPECIAL.values())
@@ -37,7 +40,7 @@ BASE_INSTRUCTIONS = {
         "Craft shields for the team: hostile mobs in the Nether and the End are much safer with one."
     ),
     "Portal-Nether": (
-        "You make flint and steel, build and light the nether portal, find the nether fortress and "
+        "You make flint and steel (smelt your own iron ingot with smelt_item), build and light the nether portal, find the nether fortress and "
         "collect blaze rods. If you have no shield, pass allow_without_shield to fight blazes."
     ),
     "Pearls-Navigator": (
@@ -71,8 +74,19 @@ def check_bot_names(bots: list[str]) -> None:
         raise ValueError(f"bot names {bots}: must all be different")
 
 
-def team_list() -> str:
-    return "Team (bot = role): " + ", ".join(f"{bot} = {role}" for role, bot in BOTS.items())
+def team_list(role_tools: Mapping[str, Iterable[str]] | None = None) -> str:
+    """Format the team roster line with each role's active specialized tools."""
+    entries: list[str] = []
+    for role, bot in BOTS.items():
+        if role_tools is not None and role in role_tools:
+            special = sorted(set(role_tools[role]) - COMMON - END_GAME)
+        else:
+            special = sorted(SPECIAL.get(role, ()))
+        if special:
+            entries.append(f"{bot} = {role} ({', '.join(special)})")
+        else:
+            entries.append(f"{bot} = {role}")
+    return "Team (bot = role): " + ", ".join(entries)
 
 
 def load_roles(path: Path = HARNESS) -> list[Role]:
@@ -81,8 +95,8 @@ def load_roles(path: Path = HARNESS) -> list[Role]:
     if set(harness) != set(BOTS):
         raise ValueError(f"harness roles {sorted(harness)} must be exactly {sorted(BOTS)}")
     check_bot_names(list(BOTS.values()))
-    roles = []
-    for i, (role, bot) in enumerate(BOTS.items()):
+    tools_by_role: dict[str, frozenset[str]] = {}
+    for role in BOTS:
         edit = harness[role]
         bad = sorted(set(edit["add_tools"]) - POOL)
         if bad:
@@ -91,6 +105,16 @@ def load_roles(path: Path = HARNESS) -> list[Role]:
         lost = sorted((PORTAL_ENTRY | END_GAME) - tools)
         if lost:
             raise ValueError(f"{role}: every role must keep {', '.join(lost)}")
-        text = "\n\n".join(t for t in (f"You are {bot}, the {role}.", BASE_INSTRUCTIONS[role], GOAL, team_list(), edit["instructions"]) if t)
-        roles.append(Role(role, bot, FIRST_PORT + i, text, frozenset(tools)))
+        tools_by_role[role] = frozenset(tools)
+
+    roster = team_list(tools_by_role)
+    roles = []
+    for i, (role, bot) in enumerate(BOTS.items()):
+        edit = harness[role]
+        text = "\n\n".join(
+            t
+            for t in (f"You are {bot}, the {role}.", BASE_INSTRUCTIONS[role], GOAL, roster, edit["instructions"])
+            if t
+        )
+        roles.append(Role(role, bot, FIRST_PORT + i, text, tools_by_role[role]))
     return roles

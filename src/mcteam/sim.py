@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from mcteam.roles import BOTS, END_GAME, EXCLUDED, POOL, PORTAL_ENTRY
+from mcteam.summary import extract_error_code
 
 _OPS = {
     "<=": operator.le,
@@ -115,16 +116,27 @@ def validate_edit(edit: Any, summary_keys: Collection[str]) -> None:
             raise ValueError(f"location knowledge detected in edit: {text!r}")
 
 
+_SPARSE_COUNTER_DICTS = frozenset({"by_code", "by_error", "by_cause", "by_player", "by_reason", "by_sender"})
+
+
 def _lookup_metric(summary: dict[str, Any], key: str) -> float | int | None:
     if key in summary:
         val = summary[key]
         return val if isinstance(val, (int, float)) and not isinstance(val, bool) else None
+    parts = key.split(".")
     cur: Any = summary
-    for part in key.split("."):
+    for part in parts[:-1]:
         if not isinstance(cur, dict) or part not in cur:
             return None
         cur = cur[part]
-    return cur if isinstance(cur, (int, float)) and not isinstance(cur, bool) else None
+    if not isinstance(cur, dict):
+        return None
+    leaf = parts[-1]
+    if leaf not in cur:
+        # Missing keys in sparse Counter maps (e.g. by_code, by_cause) mean zero occurrences.
+        return 0 if len(parts) >= 2 and parts[-2] in _SPARSE_COUNTER_DICTS else None
+    val = cur[leaf]
+    return val if isinstance(val, (int, float)) and not isinstance(val, bool) else None
 
 
 def grade_attempt(attempt: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
@@ -186,11 +198,13 @@ def build_digest(log_path: Path | str, summary: dict[str, Any]) -> dict[str, Any
                 tool = rec.get("tool")
                 err = rec.get("error")
                 if err and tool not in _NOTE_AND_CHAT_TOOLS:
+                    code = extract_error_code(err, rec.get("result"))
                     tool_errors.append({
                         "player": rec.get("player"),
                         "role": rec.get("role"),
                         "tool": tool,
                         "error": mask_locations(str(err)),
+                        "code": mask_locations(code),
                     })
             elif rtype == "game_event" and rec.get("event") == "death":
                 cause = str(rec.get("cause") or "unknown")

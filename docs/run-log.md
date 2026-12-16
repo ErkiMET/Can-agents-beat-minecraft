@@ -46,7 +46,7 @@ Sampler row from a bot's database. `player`, `dimension`, `x`, `y`, `z`, `yaw`, 
 `player`, `dimension`, `chunks`.
 
 ### `llm_call`
-One model request. `agent`, `attempt`, `retries`, `ok`, `duration_ms`, token counts when the model reports them, `error` on failure.
+One model request. `agent`, `attempt`, `retries`, `ok`, `duration_ms` (total wall time including semaphore wait), `queue_wait_ms` (time waiting on the shared concurrency semaphore), `inference_ms` (model request time after acquiring the semaphore), token counts (`input_tokens`, `output_tokens`, `total_tokens`) when the model reports them, `finish_reason` and `response_preview` when `output_tokens <= 5`, `error` on failure.
 
 ### `drift`
 An admin role-drift check. `player`, `labels`, `off_role_count`, `window_n`, `threshold_m`, `team_request`, `cooldown_active`, `threshold_met`, `triggered`.
@@ -56,9 +56,10 @@ Something failed or was restarted. `player` or `agent`, `reason`, plus one of:
 - `action` (`recovery_failed`, `toolset_reconnected`, host restart) with `error` or `data_root`
 - `error`: a loop crashed (`player_loop_error`, `admin_loop_error`, `poller_error`)
 - `event` `max_llm_calls` with `max_llm_calls`: a turn hit the per-turn model call cap
+- `raw_len` and `preview` (secret-redacted single-line preview, `<=200` chars) when `agent` is `Admin` and `reason` is `admin_batch_dropped`
 
 ### `sim`
 The post-run SIM round. `status` (`accepted`, `rejected`, `invalid` or `error`), `reason`, `graded_run`, `edit` (the proposed edit, when it was valid), `proposal` (raw Proposer reply, when invalid), `dry_run`. `error` alone means the round crashed. Absent when SIM is off or the run ended with `llm_unavailable` or `interrupted`.
 
 ### `summary`
-Last record. `duration_s`, `end_reason` (`time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`), `sim_enabled`, `baseline`, `ladder` (`max`, `highest_step`, `dragon_beaten`, `steps`, `stats_poll_interval_s`, `unverified_claims`), and counts with `total` plus a breakdown: `deaths` (`by_cause`, `by_player`), `failed_tool_calls` (`by_error`), `refusals` (`by_reason`), `admin_whispers` (`by_player`), `filtered_messages` (`by_sender`), `disconnects` (`by_player`), `host_restarts` (`by_player`). `llm_usage` is per agent: requests, tokens, `mean_latency_ms`, `errors`, `retries`.
+Last record. `duration_s`, `end_reason` (`time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`), `sim_enabled`, `baseline`, `ladder` (`max`, `highest_step`, `dragon_beaten`, `steps`, `stats_poll_interval_s`, `unverified_claims`), and counts with `total` plus a breakdown: `deaths` (`by_cause`, `by_player`), `failed_tool_calls` (`by_error`, `by_code` with resolved error codes), `refusals` (`by_reason`), `admin_whispers` (`by_player`), `filtered_messages` (`by_sender`), `disconnects` (`by_player`), `host_restarts` (`by_player`). `llm_usage` is per agent: `requests`, `input_tokens`, `output_tokens`, `total_tokens`, `mean_latency_ms`, `errors`, `retries`. Duration-normalized `rates` holds `deaths_per_hour`, `failed_tool_calls_per_hour`, `refusals_per_hour`, `tool_calls_per_hour`, and `llm_calls_per_hour`. Per-agent `time_budget` holds `llm_time_s`, `llm_time_pct`, `queue_wait_s`, `tool_calls`, `wait_for_action_calls`, `max_llm_calls_hits`, and `still_pct` for each observed player or agent.

@@ -9,7 +9,12 @@ import pytest
 
 from mcteam.ladder import UnverifiedClaim
 from mcteam.log import RunLogger
-from mcteam.summary import VALID_END_REASONS, build_summary, write_summary
+from mcteam.summary import (
+    VALID_END_REASONS,
+    build_summary,
+    extract_error_code,
+    write_summary,
+)
 
 
 def test_build_summary_aggregates_all_spec_fields(tmp_path: Path) -> None:
@@ -189,3 +194,256 @@ def test_build_summary_skips_corrupt_and_non_dict_jsonl_lines(tmp_path: Path) ->
     summary = build_summary(log_path, duration_s=5.0, end_reason="interrupted", sim_enabled=False)
     assert summary["refusals"] == {"total": 1, "by_reason": {"empty_rationale": 1}}
     assert summary["ladder"]["max"] == 1
+
+
+def test_extract_error_code_resolves_structured_and_markdown_payloads() -> None:
+    # Existing specific codes remain intact
+    assert extract_error_code("RESULT_NOT_RETRIEVED") == "RESULT_NOT_RETRIEVED"
+    assert extract_error_code("NO_FLINT") == "NO_FLINT"
+    assert extract_error_code("ACTION_BUSY", {"state": "refused", "code": "ACTION_BUSY"}) == "ACTION_BUSY"
+    assert extract_error_code("no_iron_nearby") == "no_iron_nearby"
+
+    # Verbose wrapper error extracts embedded bracketed code
+    assert (
+        extract_error_code(
+            "MCP tool execution failed: [RUNTIME_UNRESPONSIVE] heartbeat absent for 5192 ms.",
+            None,
+        )
+        == "RUNTIME_UNRESPONSIVE"
+    )
+
+    # Structured JSON code & nested error fields
+    assert extract_error_code("tool_error", {"state": "refused", "code": "ACTION_BUSY"}) == "ACTION_BUSY"
+    assert (
+        extract_error_code(
+            "tool_error",
+            {"structuredContent": {"response": {"format": "json", "data": {"state": "refused", "code": "SUBMISSION_CONFLICT"}}}},
+        )
+        == "SUBMISSION_CONFLICT"
+    )
+    assert (
+        extract_error_code("tool_failed", {"result": {"error": "[PLACE_FAILED] block at (-40, 71, 12) is still air"}})
+        == "PLACE_FAILED"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {
+                "structuredContent": {
+                    "response": {
+                        "format": "json",
+                        "data": {"output": {"result": {"error": "[CONTAINER_NOT_PRESENT] grass_block"}}},
+                    }
+                }
+            },
+        )
+        == "CONTAINER_NOT_PRESENT"
+    )
+
+    # Markdown payloads from mine-ai-mcp
+    assert (
+        extract_error_code(
+            "tool_error",
+            {"content": [{"type": "text", "text": "**Observed stop:** [NO_REACHABLE_MATCHING_TARGETS] none reachable"}]},
+        )
+        == "NO_REACHABLE_MATCHING_TARGETS"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {"content": [{"type": "text", "text": "[HUNT_APPROACH_STOPPED] could not engage enderman"}]},
+        )
+        == "HUNT_APPROACH_STOPPED"
+    )
+    # Refused header wins even when unread notifications mention stance=airborne or [COMBAT_CONSTRAINED]
+    refused_with_unread = (
+        "**Refused (ACTION\\_NOT\\_FOUND):** No execution with this action ID exists.\n"
+        "**2 unread notifications.**\n"
+        "- hostile: [COMBAT_CONSTRAINED] stance=airborne"
+    )
+    assert (
+        extract_error_code("tool_error", {"content": [{"type": "text", "text": refused_with_unread}]})
+        == "ACTION_NOT_FOUND"
+    )
+    assert (
+        extract_error_code("tool_error", {"content": [{"type": "text", "text": "**Refused (ACTION\\_BUSY):** busy"}]})
+        == "ACTION_BUSY"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {"content": [{"type": "text", "text": "**Refused (RESULT\\_NOT\\_RETRIEVED):** poll first"}]},
+        )
+        == "RESULT_NOT_RETRIEVED"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "**Observed stop:** 5 routes stopped; No stable stance was observed; stance=airborne.",
+                    }
+                ]
+            },
+        )
+        == "STANCE_AIRBORNE"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Final Pathfinder node is **1.41 blocks** from the target; requested range is **1 blocks**.",
+                    }
+                ]
+            },
+        )
+        == "NAVIGATION_RANGE_SHORT"
+    )
+    assert (
+        extract_error_code(
+            "tool_error",
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "MCP error -32602: Input validation error: Invalid arguments for tool pick_up_items",
+                    }
+                ]
+            },
+        )
+        == "INVALID_ARGUMENTS"
+    )
+    # Redacted token is ignored and does not mask a real error code
+    assert (
+        extract_error_code(
+            "tool_error",
+            {"content": [{"type": "text", "text": "near -84,67,-[REDACTED] **Observed stop:** [PLACE_FAILED] air"}]},
+        )
+        == "PLACE_FAILED"
+    )
+    # Unresolvable generic error falls back to original label
+    assert extract_error_code("tool_error", {"isError": True}) == "tool_error"
+
+
+def test_build_summary_by_code_and_rates_scale_across_durations(tmp_path: Path) -> None:
+    def write_log(path: Path, multiplier: int) -> None:
+        with RunLogger(path) as logger:
+            for _ in range(multiplier):
+                logger.log("game_event", event="death", player="Gunther", cause="drowned")
+                logger.log("refusal", player="Gunther", role="Gatherer", tool="collect_block", reason="empty_rationale")
+                logger.log("tool_call", player="Gunther", role="Gatherer", tool="collect_block")
+                logger.log("tool_call", player="WillSmith", role="Miner-Smith", tool="navigate")
+                logger.log(
+                    "tool_result",
+                    player="Gunther",
+                    role="Gatherer",
+                    tool="collect_block",
+                    error="tool_error",
+                    result={"content": [{"type": "text", "text": "**Observed stop:** No stable stance; stance=airborne"}]},
+                )
+                logger.log(
+                    "tool_result",
+                    player="WillSmith",
+                    role="Miner-Smith",
+                    tool="navigate",
+                    error="tool_error",
+                    result={"content": [{"type": "text", "text": "Final Pathfinder node is 1.41 blocks from target"}]},
+                )
+                logger.log("llm_call", agent="Gunther", attempt=1, ok=True, duration_ms=1000.0)
+                logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=2000.0)
+
+    log_30m = tmp_path / "run_30m.jsonl"
+    log_60m = tmp_path / "run_60m.jsonl"
+    write_log(log_30m, 3)
+    write_log(log_60m, 6)
+
+    s30 = build_summary(log_30m, duration_s=1800.0, end_reason="time_box", sim_enabled=True)
+    s60 = build_summary(log_60m, duration_s=3600.0, end_reason="time_box", sim_enabled=True)
+
+    assert s30["failed_tool_calls"]["total"] == 6
+    assert s30["failed_tool_calls"]["by_error"] == {"tool_error": 6}
+    assert s30["failed_tool_calls"]["by_code"] == {"STANCE_AIRBORNE": 3, "NAVIGATION_RANGE_SHORT": 3}
+
+    # Identical per-hour rates across 30m and 60m runs
+    assert s30["rates"] == s60["rates"] == {
+        "deaths_per_hour": 6.0,
+        "failed_tool_calls_per_hour": 12.0,
+        "refusals_per_hour": 6.0,
+        "tool_calls_per_hour": 12.0,
+        "llm_calls_per_hour": 12.0,
+    }
+
+    # Zero duration safely returns 0.0 rates without ZeroDivisionError
+    s0 = build_summary(log_30m, duration_s=0.0, end_reason="interrupted", sim_enabled=False)
+    assert s0["rates"] == {
+        "deaths_per_hour": 0.0,
+        "failed_tool_calls_per_hour": 0.0,
+        "refusals_per_hour": 0.0,
+        "tool_calls_per_hour": 0.0,
+        "llm_calls_per_hour": 0.0,
+    }
+    assert s0["time_budget"]["Gunther"]["llm_time_pct"] == 0.0
+
+
+def test_build_summary_time_budget_reports_operational_ratios(tmp_path: Path) -> None:
+    log_path = tmp_path / "budget.jsonl"
+    with RunLogger(log_path) as logger:
+        # WillSmith: 75s LLM time (75.0%), 12.5s queue wait, 3 tool calls (2 wait_for_action), 2 max_llm_calls hits
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=45_000.0, queue_wait_ms=7_500.0)
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=30_000.0, queue_wait_ms=5_000.0)
+        logger.log("tool_call", player="WillSmith", role="Miner-Smith", tool="collect_block")
+        logger.log("tool_call", player="WillSmith", role="Miner-Smith", tool="wait_for_action")
+        logger.log("tool_call", player="WillSmith", role="Miner-Smith", tool="wait_for_action")
+        logger.log("recovery", agent="WillSmith", event="max_llm_calls", max_llm_calls=6)
+        logger.log("recovery", agent="WillSmith", event="max_llm_calls", max_llm_calls=6)
+        logger.log("recovery", player="WillSmith", reason="kick", action="reconnected")
+        # 4 positions -> 3 intervals: still, still, moved => 66.7% still
+        logger.log("position", player="WillSmith", dimension="overworld", x=10.0, y=64.0, z=20.0)
+        logger.log("position", player="WillSmith", dimension="overworld", x=10.2, y=64.0, z=20.1)
+        logger.log("position", player="WillSmith", dimension="overworld", x=10.3, y=64.0, z=20.2)
+        logger.log("position", player="WillSmith", dimension="overworld", x=14.0, y=64.0, z=20.2)
+
+        # Gunther: older log without queue_wait_ms, only 1 position (< 2 positions => still_pct 0.0)
+        logger.log("llm_call", agent="Gunther", attempt=1, ok=True, duration_ms=20_000.0)
+        logger.log("position", player="Gunther", dimension="overworld", x=0.0, y=64.0, z=0.0)
+
+        # Fireboy: dimension transition with identical coords counts as moving (not still)
+        logger.log("position", player="Fireboy", dimension="overworld", x=0.0, y=64.0, z=0.0)
+        logger.log("position", player="Fireboy", dimension="the_nether", x=0.0, y=64.0, z=0.0)
+
+    summary = build_summary(log_path, duration_s=100.0, end_reason="time_box", sim_enabled=True)
+
+    assert summary["time_budget"]["WillSmith"] == {
+        "llm_time_s": 75.0,
+        "llm_time_pct": 75.0,
+        "queue_wait_s": 12.5,
+        "tool_calls": 3,
+        "wait_for_action_calls": 2,
+        "max_llm_calls_hits": 2,
+        "still_pct": 66.7,
+    }
+    assert summary["time_budget"]["Gunther"] == {
+        "llm_time_s": 20.0,
+        "llm_time_pct": 20.0,
+        "queue_wait_s": 0.0,
+        "tool_calls": 0,
+        "wait_for_action_calls": 0,
+        "max_llm_calls_hits": 0,
+        "still_pct": 0.0,
+    }
+    assert summary["time_budget"]["Fireboy"]["still_pct"] == 0.0
+    # Existing llm_usage dict shape must remain strictly unchanged
+    assert set(summary["llm_usage"]["WillSmith"]) == {
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "mean_latency_ms",
+        "errors",
+        "retries",
+    }

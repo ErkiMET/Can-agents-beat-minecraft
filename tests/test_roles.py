@@ -13,6 +13,7 @@ from mcteam.roles import (
     PORTAL_ENTRY,
     check_bot_names,
     load_roles,
+    team_list,
 )
 
 ROOT = Path(__file__).parent.parent
@@ -89,3 +90,32 @@ def test_bot_names_are_not_minecraft_names():
     names = {e["name"].lower() for kind in ("entities", "items", "blocks") for e in json.loads((MC_DATA / paths[kind] / f"{kind}.json").read_text())}
     assert len(names) > 1000
     assert not {b.lower() for b in BOTS.values()} & names
+
+
+def test_team_list_shows_special_tools_while_keeping_bot_role_pairs():
+    line = team_list()
+    assert "Gunther = Gatherer" in line
+    assert "Gunther = Gatherer (" not in line
+    assert "WillSmith = Miner-Smith (smelt_item, use_bucket)" in line
+    assert "Fireboy = Portal-Nether (activate_portal, build_structure, smelt_item, use_bucket)" in line
+    assert "Vihreakuula = Pearls-Navigator (barter, locate_stronghold)" in line
+
+    roles = load_roles(ROOT / "memory/harness.json")
+    fireboy = next(r for r in roles if r.bot == "Fireboy")
+    assert "WillSmith = Miner-Smith (smelt_item, use_bucket)" in fireboy.instructions
+
+
+def test_load_roles_builds_team_roster_from_active_harness_tools(tmp_path):
+    data = json.loads((ROOT / "memory/harness.json").read_text())
+    data["Gatherer"]["add_tools"] = ["smelt_item"]
+    data["Miner-Smith"]["remove_tools"] = ["smelt_item", "use_bucket"]
+    path = tmp_path / "harness.json"
+    path.write_text(json.dumps(data))
+
+    roles = load_roles(path)
+    for role_obj in roles:
+        assert all(f"{bot} = {role}" in role_obj.instructions for role, bot in BOTS.items())
+        assert "Gunther = Gatherer (smelt_item)" in role_obj.instructions
+        assert "WillSmith = Miner-Smith" in role_obj.instructions
+        assert "WillSmith = Miner-Smith (" not in role_obj.instructions
+        assert "Fireboy = Portal-Nether (activate_portal, build_structure, smelt_item, use_bucket)" in role_obj.instructions
