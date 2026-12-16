@@ -25,7 +25,7 @@ The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`ac
 A call or message the code guards refused. `player`, `role`, `tool`, `reason`, `detail`. Admin whisper refusals use `agent` `Admin`, `tool` `whisper`, `player`, `reason`, `text`.
 
 ### `chat`
-Public game chat. `sender`, `text`, `filtered` (true when the sender filter dropped it), and `role` of the sender, `player` and `direction` when seen by a player's loop.
+Public game chat. `sender`, `text`, `filtered` (true when the sender filter dropped it), `role` of the sender when it is one of the bots. A message dropped by a player's sender filter has `player` (the receiving bot) and `direction` instead of `role`.
 
 ### `whisper`
 An admin whisper that was sent. `agent` (`Admin`), `player`, `text`. A whisper dropped by a player's sender filter also appears here: `player`, `sender`, `direction`, `text`, `filtered` true.
