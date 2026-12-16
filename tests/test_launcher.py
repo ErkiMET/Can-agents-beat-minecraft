@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -191,8 +193,13 @@ def test_llm_unavailable_ends_run_cleanly(tmp_path: Path) -> None:
     assert not any(r["type"] == "sim" for r in records)
 
 
-def test_live_sequence_checks_map_leak_and_tears_down_in_reverse_order(tmp_path: Path) -> None:
+def test_live_sequence_checks_map_leak_and_tears_down_in_reverse_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _copy_harness(tmp_path)
+    # No hosts run here: without this the supervisor's real /health probes fail and restart the fake hosts.
+    healthy = contextlib.nullcontext(SimpleNamespace(status=200))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: healthy)
     events: list[str] = []
 
     class FakeServer:
