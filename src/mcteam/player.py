@@ -282,7 +282,7 @@ def project_tool_response(
         data: Any = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
         if isinstance(data, dict):
             keep_end_fight = _detect_dimension(data) == "the_end"
-            projected = cast(dict[str, Any], _prune_payload(data, keep_end_fight=keep_end_fight))
+            projected = _prune_payload(data, keep_end_fight=keep_end_fight)
         else:
             projected = {"result": data}
 
