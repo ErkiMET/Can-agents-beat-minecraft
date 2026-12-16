@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+import logging
+import math
+import re
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -12,7 +16,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, field_validator
 
 from mcteam import server_log
-from mcteam.log import RunLogger
+from mcteam.context import extract_status_snapshot
+from mcteam.log import REDACTED, RunLogger, redact_value
 from mcteam.roles import BASE_INSTRUCTIONS, BOTS
 from mcteam.server_log import ServerLogWatcher
 
@@ -20,6 +25,14 @@ TEAM_BOTS = frozenset(BOTS.values())
 BOT_ROLES = {bot: role for role, bot in BOTS.items()}
 DriftLabel = Literal["in_role", "off_role", "detour"]
 VALID_LABELS = frozenset({"in_role", "off_role", "detour"})
+_MAX_INVENTORY_ITEMS = 8
+_DROPPED_PREVIEW_CHARS = 200
+_MAX_JSON_PROBES = 256
+_FENCE_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_-]+)?\s*(.*?)\s*```", re.DOTALL)
+_INLINE_SECRET_RE = re.compile(
+    r"""(?i)(['"]?)\b((?:[a-z0-9_-]*[-_])?(?:api[-_]?key|password|secret|token))\b\1(\s*[:=]\s*)"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,'"\}\]]+)"""
+)
 
 
 class IntentLabel(BaseModel):
@@ -42,6 +55,193 @@ class IntentClassificationBatch(BaseModel):
     labels: list[IntentLabel]
 
 
+def _round_age(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return round(float(value), 1)
+
+
+def _format_coord(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    if not math.isfinite(val):
+        return None
+    return int(val) if val.is_integer() else round(val, 1)
+
+
+def _format_pos(position: Any) -> list[int | float] | None:
+    if not isinstance(position, dict):
+        return None
+    coords = [_format_coord(position.get(axis)) for axis in ("x", "y", "z")]
+    if any(c is None for c in coords):
+        return None
+    return [c for c in coords if c is not None]
+
+
+def _summarize_inventory(items: Any, max_items: int = _MAX_INVENTORY_ITEMS) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    counts: dict[str, int] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        raw_count = item.get("count", 1)
+        count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 1
+        counts[name] = counts.get(name, 0) + count
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    return [f"{name} x {count}" for name, count in ranked[:max_items]]
+
+
+def summarize_player_status(entry: dict[str, Any]) -> dict[str, Any]:
+    """Project a cached or raw player status into a compact dict for the Admin prompt.
+
+    Delegates status unwrapping to `mcteam.context.extract_status_snapshot` and drops bulky
+    `endFight`, `nearby`, `tools`, `mobility`, and `survivalPolicy` blobs while preserving
+    `available`, `age_s`, `health`, `food`, `dimension`, `pos`, `on_ground`, `activity`,
+    and the top 8 aggregated `inventory` stacks.
+    """
+    if not isinstance(entry, dict) or not entry:
+        return {"available": False, "age_s": None}
+
+    age_s = _round_age(entry.get("age_s"))
+    if entry.get("available") is False:
+        return {"available": False, "age_s": age_s}
+
+    raw_status: Any = entry.get("status", entry)
+    if raw_status is None:
+        return {"available": False, "age_s": age_s}
+
+    snapshot = extract_status_snapshot(raw_status)
+    return {
+        "available": True,
+        "age_s": age_s,
+        "health": snapshot["health"],
+        "food": snapshot["food"],
+        "dimension": snapshot["dimension"],
+        "pos": _format_pos(snapshot["position"]),
+        "on_ground": snapshot["on_ground"],
+        "activity": snapshot["activity"],
+        "inventory": _summarize_inventory(snapshot["inventory"]),
+    }
+
+
+def _validate_batch_candidate(data: Any) -> IntentClassificationBatch | None:
+    payload: Any
+    if isinstance(data, dict) and isinstance(data.get("labels"), list):
+        payload = data
+    elif isinstance(data, list):
+        payload = {"labels": data}
+    else:
+        return None
+    try:
+        return IntentClassificationBatch.model_validate(payload)
+    except ValueError:  # pydantic's ValidationError
+        return None
+
+
+def _sanitize_preview(
+    raw_text: str,
+    *,
+    max_chars: int = _DROPPED_PREVIEW_CHARS,
+    logger: RunLogger | None = None,
+) -> str:
+    """Collapse whitespace, redact secrets/tokens, and bound length for safe warning/log previews."""
+    collapsed = " ".join(raw_text.split())
+    secrets: tuple[str, ...] = getattr(logger, "_secrets", ()) if logger is not None else ()
+    # Redact a wider prefix so secrets straddling the truncation boundary are still caught.
+    scrubbed = str(redact_value(collapsed[: max_chars + 256], secrets))
+    scrubbed = _INLINE_SECRET_RE.sub(rf"\1\2\1\3{REDACTED}", scrubbed)
+    return scrubbed[:max_chars]
+
+
+def parse_admin_batch(raw_text: str, *, logger: RunLogger | None = None) -> IntentClassificationBatch:
+    """Parse an Admin classification reply, tolerating markdown fences, prose, and bare lists.
+
+    On parse or validation failure, logs a warning with a sanitized preview (<=200 chars) and,
+    when `logger` is provided, emits a `recovery` record (`reason="admin_batch_dropped"`).
+    """
+    text = raw_text.strip()
+    empty_list_fallback: IntentClassificationBatch | None = None
+
+    direct_candidates: list[str] = []
+    if text.startswith("```"):
+        unfenced = "\n".join(line for line in text.splitlines() if not line.strip().startswith("```")).strip()
+        if unfenced:
+            direct_candidates.append(unfenced)
+    for match in _FENCE_BLOCK_RE.finditer(text):
+        inner = match.group(1).strip()
+        if inner and inner not in direct_candidates:
+            direct_candidates.append(inner)
+    if text and text not in direct_candidates:
+        direct_candidates.append(text)
+
+    for candidate_text in direct_candidates:
+        try:
+            parsed = json.loads(candidate_text)
+        except json.JSONDecodeError:
+            continue
+        batch = _validate_batch_candidate(parsed)
+        if batch is not None:
+            if isinstance(parsed, dict) or batch.labels:
+                return batch
+            empty_list_fallback = batch
+
+    # Scan for JSON objects or arrays embedded inside model prose.
+    decoder = json.JSONDecoder()
+    probes = 0
+    idx = 0
+    while idx < len(text) and probes < _MAX_JSON_PROBES:
+        next_obj = text.find("{", idx)
+        next_arr = text.find("[", idx)
+        if next_obj == -1 and next_arr == -1:
+            break
+        if next_obj == -1:
+            pos = next_arr
+        elif next_arr == -1:
+            pos = next_obj
+        else:
+            pos = min(next_obj, next_arr)
+        probes += 1
+        try:
+            decoded, end = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            idx = pos + 1
+            continue
+        batch = _validate_batch_candidate(decoded)
+        # Never treat a bare empty `[]` embedded in prose (e.g. echoed `"inventory": []`) as a valid batch.
+        if batch is not None and (isinstance(decoded, dict) or batch.labels):
+            return batch
+        if isinstance(decoded, list) and not any(isinstance(el, (dict, list)) for el in decoded):
+            idx = end
+        else:
+            idx = pos + 1
+
+    if empty_list_fallback is not None:
+        return empty_list_fallback
+
+    preview = _sanitize_preview(raw_text, max_chars=_DROPPED_PREVIEW_CHARS, logger=logger)
+    logging.getLogger(__name__).warning(
+        "admin review dropped: unparseable label batch (%d chars): %s",
+        len(raw_text),
+        preview,
+    )
+    if logger is not None:
+        logger.log(
+            "recovery",
+            agent="Admin",
+            reason="admin_batch_dropped",
+            raw_len=len(raw_text),
+            preview=preview,
+        )
+    return IntentClassificationBatch(labels=[])
+
+
 def build_admin_instructions() -> str:
     """Build admin supervisor instructions: role table, restate-role-only rule, no coordinates."""
     role_rows = "\n".join(
@@ -53,6 +253,9 @@ def build_admin_instructions() -> str:
         "(a short break: fleeing danger, eating food already carried, or answering a teammate's "
         "chat request). Gathering or farming food, or any other work that belongs to another "
         "role, is `off_role` unless a teammate asked for it.\n"
+        "For intent classification, respond with strict JSON only — a single JSON object "
+        "`{\"labels\": [{\"player\": ..., \"label\": ..., \"team_request\": false}]}` with no "
+        "markdown fences, explanations, or surrounding prose.\n"
         "When code triggers a drift correction, whisper only a short one-line reminder that "
         "restates the player's role and immediate role objective. Never give coordinates, routes, "
         "structure locations, or step-by-step micromanagement.\n\n"
@@ -257,7 +460,7 @@ class AdminSupervisor:
         if not intents or self.classifier is None:
             return []
         chat_lines = self.read_team_chat()
-        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
+        statuses = {bot: summarize_player_status(self.read_player_status(bot)) for bot in BOTS.values()}
 
         raw_batch = self.classifier(intents, chat_lines, statuses)
         reviewed_players = self._apply_review_batch(raw_batch)
@@ -279,7 +482,7 @@ class AdminSupervisor:
         if not intents or self.classifier is None:
             return []
         chat_lines = self.read_team_chat()
-        statuses = {bot: self.read_player_status(bot) for bot in BOTS.values()}
+        statuses = {bot: summarize_player_status(self.read_player_status(bot)) for bot in BOTS.values()}
 
         raw_batch = self.classifier(intents, chat_lines, statuses)
         if inspect.isawaitable(raw_batch):

@@ -22,8 +22,13 @@ PROPOSER_INSTRUCTIONS = (
     "Rules: reuse an existing diagnosis when it explains the failure and cite its id; revise or replace an "
     "earlier edit when its attempt missed its predictions; revisit a direction already tried only on new "
     "evidence; open a new problem only when no existing diagnosis fits. Every prediction must be a checkable "
-    "inequality over a summary metric key, for example `ladder.max >= 3`. Never write coordinates, routes, "
-    "or direction-and-distance phrases; edits may only change role instructions and tools."
+    "inequality over a summary metric key, for example `ladder.max >= 3`. Because run durations may vary, "
+    "prefer duration-normalized rate metrics (such as `rates.deaths_per_hour`, "
+    "`rates.failed_tool_calls_per_hour`, `rates.refusals_per_hour`) and time-budget percentages (such as "
+    "`time_budget.<bot>.llm_time_pct` or `time_budget.<bot>.still_pct`) over raw counts when comparing "
+    "across runs; `ladder.max`, `failed_tool_calls.by_code.<CODE>`, and raw counts are still allowed when "
+    "appropriate. Never write coordinates, routes, or direction-and-distance phrases; edits may only change "
+    "role instructions and tools."
 )
 SELECTOR_INSTRUCTIONS = (
     "You are the SIM Selector. You see the same inputs as the Proposer plus its proposed edit. Reply with "

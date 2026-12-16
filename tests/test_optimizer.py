@@ -3,7 +3,12 @@ import json
 import shutil
 from pathlib import Path
 
-from mcteam.optimizer import apply_edit, parse_json_object, run_round
+from mcteam.optimizer import (
+    PROPOSER_INSTRUCTIONS,
+    apply_edit,
+    parse_json_object,
+    run_round,
+)
 from mcteam.sim import SimStore
 
 SUMMARY = {"end_reason": "time_box", "ladder": {"max": 1}, "deaths": {"total": 2}}
@@ -120,3 +125,58 @@ def test_next_run_players_get_accepted_edit_but_no_sim_history(tmp_path):
     gatherer = next(r for r in load_roles(harness) if r.role == "Gatherer")
     assert "Keep moving between actions." in gatherer.instructions
     assert "players die while idle" not in gatherer.instructions
+
+
+def test_proposer_instructions_guide_rate_and_time_budget_metrics():
+    assert "rates.deaths_per_hour" in PROPOSER_INSTRUCTIONS
+    assert "rates.failed_tool_calls_per_hour" in PROPOSER_INSTRUCTIONS
+    assert "time_budget.<bot>.llm_time_pct" in PROPOSER_INSTRUCTIONS
+    assert "ladder.max" in PROPOSER_INSTRUCTIONS
+
+
+def test_run_round_grades_rate_predictions_across_30m_and_60m_runs(tmp_path):
+    from mcteam.log import RunLogger
+    from mcteam.summary import build_summary
+
+    sim, harness = _setup(tmp_path)
+    yes = _ask('{"accepted": true, "reason": "good"}')
+
+    log_30m = tmp_path / "r1.jsonl"
+    with RunLogger(log_30m) as logger:
+        for _ in range(5):
+            logger.log("game_event", event="death", player="Gunther", cause="drowned")
+        logger.log(
+            "tool_result",
+            player="WillSmith",
+            role="Miner-Smith",
+            tool="collect_block",
+            error="tool_error",
+            result={"content": [{"type": "text", "text": "**Observed stop:** No stable stance; stance=airborne"}]},
+        )
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=1_400_000.0)
+    s30 = build_summary(log_30m, duration_s=1800.0, end_reason="time_box", sim_enabled=True)
+
+    rate_edit = {
+        **EDIT,
+        "predicted": [
+            "rates.deaths_per_hour <= 6.0",
+            "time_budget.WillSmith.llm_time_pct < 50.0",
+            "failed_tool_calls.by_code.STANCE_AIRBORNE == 0",
+        ],
+    }
+    rec1 = _round(sim, harness, _ask(json.dumps(rate_edit)), yes, run="r1", summary=s30)
+    assert rec1["status"] == "accepted"
+
+    # 60-minute run has 6 deaths (MORE raw deaths than 5, but LOWER rate: 6.0/hr vs 10.0/hr) and 0 STANCE_AIRBORNE
+    log_60m = tmp_path / "r2.jsonl"
+    with RunLogger(log_60m) as logger:
+        for _ in range(6):
+            logger.log("game_event", event="death", player="Gunther", cause="drowned")
+        logger.log("llm_call", agent="WillSmith", attempt=1, ok=True, duration_ms=1_200_000.0)
+    s60 = build_summary(log_60m, duration_s=3600.0, end_reason="time_box", sim_enabled=True)
+
+    rec2 = _round(sim, harness, _ask(json.dumps({**rate_edit, "problem_id": "P1", "problem_name": None})), yes, run="r2", summary=s60)
+    assert rec2["graded_run"] == "r1"
+    first_attempt = sim.data["problems"][0]["attempts"][0]
+    assert first_attempt["fixed"] == rate_edit["predicted"]
+    assert first_attempt["missed"] == []

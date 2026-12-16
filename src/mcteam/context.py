@@ -16,9 +16,10 @@ from google.adk.runners import Runner
 from google.genai import types
 
 from mcteam.log import RunLogger
-from mcteam.roles import Role, team_list
+from mcteam.roles import END_GAME, Role, team_list
 
 TURN_RUN_CONFIG = RunConfig(max_llm_calls=6)
+_IGNORED_MOB_KINDS = frozenset({"ambient", "water_creature"})
 
 
 @dataclass(frozen=True)
@@ -78,40 +79,289 @@ class DeathTracker:
         return self._active_notice
 
 
-def _format_status(status: Any, death: DeathNotice | None = None) -> str:
-    """Format a compact one-line status, appending a death notice when present."""
+def _unwrap_status_dict(raw_status: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_status, dict):
+        return None
+    data: Any = raw_status
+    sc = data.get("structuredContent")
+    if isinstance(sc, dict):
+        inner = sc.get("response")
+        data = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
+    if (
+        isinstance(data, dict)
+        and "situation" not in data
+        and "vitals" not in data
+        and "health" not in data
+        and isinstance(data.get("result"), dict)
+    ):
+        data = data["result"]
+    if not isinstance(data, dict):
+        return None
+    return data["situation"] if isinstance(data.get("situation"), dict) else data
+
+
+def _opt_bool(mapping: dict[str, Any], *keys: str) -> bool | None:
+    for key in keys:
+        val = mapping.get(key)
+        if isinstance(val, bool):
+            return val
+    return None
+
+
+def _opt_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(value: Any, default: int = 1) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_activity(raw: Any) -> str | None:
+    if isinstance(raw, dict):
+        owner = raw.get("owner")
+        active = raw.get("activeAction")
+        active_name = active.get("action") if isinstance(active, dict) else active
+        if active_name:
+            return f"{owner}:{active_name}" if owner and str(owner) != str(active_name) else str(active_name)
+        return str(owner) if owner else None
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def extract_status_snapshot(raw_status: Any) -> dict[str, Any]:
+    """Parse mine-ai-mcp view_status JSON (or flat status dict) into a normalized snapshot."""
+    situation = _unwrap_status_dict(raw_status)
+    if situation is None:
+        return {
+            "available": False,
+            "health": None,
+            "food": None,
+            "dimension": None,
+            "position": None,
+            "on_ground": None,
+            "in_water": None,
+            "in_lava": None,
+            "phase": None,
+            "activity": None,
+            "inventory": [],
+            "nearby": {
+                "players": [],
+                "hostiles": [],
+                "mobs": [],
+                "dropped_items": [],
+            },
+        }
+
+    vitals = situation["vitals"] if isinstance(situation.get("vitals"), dict) else situation
+    dim_raw = situation.get("dimension")
+    dimension = str(dim_raw).strip() if isinstance(dim_raw, str) and dim_raw.strip() else None
+
+    pos_raw = situation.get("position") if "position" in situation else situation.get("pos")
+    position: dict[str, Any] | None = None
+    if isinstance(pos_raw, dict) and any(k in pos_raw for k in ("x", "y", "z")):
+        position = {"x": pos_raw.get("x"), "y": pos_raw.get("y"), "z": pos_raw.get("z")}
+
+    on_ground = _opt_bool(pos_raw, "onGround", "on_ground") if isinstance(pos_raw, dict) else None
+    if on_ground is None:
+        on_ground = _opt_bool(situation, "onGround", "on_ground")
+    in_water = _opt_bool(pos_raw, "inWater", "in_water") if isinstance(pos_raw, dict) else None
+    if in_water is None:
+        in_water = _opt_bool(situation, "inWater", "in_water")
+    in_lava = _opt_bool(pos_raw, "inLava", "in_lava") if isinstance(pos_raw, dict) else None
+    if in_lava is None:
+        in_lava = _opt_bool(situation, "inLava", "in_lava")
+
+    clock = situation.get("clock")
+    phase_raw = clock.get("phase") if isinstance(clock, dict) else situation.get("phase")
+    phase = str(phase_raw).strip() if isinstance(phase_raw, str) and phase_raw.strip() else None
+
+    activity = _extract_activity(situation.get("activity"))
+
+    inv_raw = situation.get("inventory")
+    if isinstance(inv_raw, dict) and isinstance(inv_raw.get("stacks"), list):
+        raw_stacks = inv_raw["stacks"]
+    elif isinstance(inv_raw, list):
+        raw_stacks = inv_raw
+    else:
+        raw_stacks = []
+    inventory: list[dict[str, Any]] = []
+    for item in raw_stacks:
+        if isinstance(item, dict):
+            inventory.append({"name": str(item.get("name", "?")), "count": _opt_int(item.get("count"), 1)})
+        else:
+            inventory.append({"name": str(item), "count": 1})
+
+    nearby_val = situation.get("nearby")
+    nearby_raw: dict[str, Any] = nearby_val if isinstance(nearby_val, dict) else {}
+    players: list[dict[str, Any]] = []
+    for entry in nearby_raw.get("players") or ():
+        if not isinstance(entry, dict):
+            continue
+        username = str(entry.get("username") or entry.get("name") or "").strip()
+        if not username:
+            continue
+        players.append({
+            "username": username,
+            "distance": _opt_float(entry.get("distance")),
+            "position": entry.get("position") if isinstance(entry.get("position"), dict) else None,
+        })
+
+    hostiles: list[dict[str, Any]] = []
+    for entry in nearby_raw.get("hostiles") or ():
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        hostiles.append({
+            "name": name,
+            "distance": _opt_float(entry.get("distance")),
+            "position": entry.get("position") if isinstance(entry.get("position"), dict) else None,
+        })
+
+    mobs: list[dict[str, Any]] = []
+    for entry in nearby_raw.get("mobs") or ():
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        nearest = entry.get("nearest")
+        dist = _opt_float(nearest.get("distance") if isinstance(nearest, dict) else entry.get("distance"))
+        kind_raw = entry.get("kind")
+        mobs.append({
+            "name": name,
+            "kind": str(kind_raw) if kind_raw is not None else None,
+            "count": _opt_int(entry.get("count"), 1),
+            "distance": dist,
+        })
+
+    raw_drops = nearby_raw.get("droppedItems")
+    if raw_drops is None:
+        raw_drops = nearby_raw.get("dropped_items")
+    dropped_items: list[dict[str, Any]] = []
+    for entry in raw_drops or ():
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        dropped_items.append({
+            "name": name,
+            "count": _opt_int(entry.get("count"), 1),
+            "distance": _opt_float(entry.get("distance")),
+        })
+
+    return {
+        "available": True,
+        "health": vitals.get("health"),
+        "food": vitals.get("food"),
+        "dimension": dimension,
+        "position": position,
+        "on_ground": on_ground,
+        "in_water": in_water,
+        "in_lava": in_lava,
+        "phase": phase,
+        "activity": activity,
+        "inventory": inventory,
+        "nearby": {
+            "players": players,
+            "hostiles": hostiles,
+            "mobs": mobs,
+            "dropped_items": dropped_items,
+        },
+    }
+
+
+def _fmt_coord(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return "?"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else f"{value:.1f}"
+    return str(value)
+
+
+def _dist_sort_key(entry: dict[str, Any]) -> tuple[int, float]:
+    dist = entry.get("distance")
+    return (0, float(dist)) if isinstance(dist, (int, float)) else (1, 0.0)
+
+
+def _fmt_dist_suffix(dist: Any) -> str:
+    if isinstance(dist, (int, float)) and not isinstance(dist, bool):
+        return f"@{round(dist)}m"
+    return ""
+
+
+def format_status_line(status: Any, death: DeathNotice | None = None) -> str:
+    """Format a compact one-line status, appending footing, phase, nearby cues, and death notices."""
     if isinstance(status, dict):
-        situation = status["situation"] if isinstance(status.get("situation"), dict) else status
-        vitals = situation["vitals"] if isinstance(situation.get("vitals"), dict) else situation
-        pos = situation.get("position") or situation.get("pos")
+        snap = extract_status_snapshot(status)
+        situation = _unwrap_status_dict(status) or {}
+        pos = snap["position"]
         if isinstance(pos, dict):
-            pos_str = f"({pos.get('x', '?')},{pos.get('y', '?')},{pos.get('z', '?')})"
+            pos_str = f"({_fmt_coord(pos.get('x'))},{_fmt_coord(pos.get('y'))},{_fmt_coord(pos.get('z'))})"
         else:
-            pos_str = str(pos) if pos is not None else "?"
-        inv = situation.get("inventory")
-        if isinstance(inv, dict) and isinstance(inv.get("stacks"), list):
-            inv_items = inv["stacks"][:8]
-        elif isinstance(inv, list):
-            inv_items = inv[:8]
+            raw_pos = situation.get("position") if "position" in situation else situation.get("pos")
+            pos_str = str(raw_pos) if raw_pos is not None else "?"
+
+        inv_items = snap["inventory"][:16]
+        if inv_items:
+            inv_str = ", ".join(f"{item['name']}x{item['count']}" for item in inv_items)
         else:
-            inv_items = None
-        if inv_items is not None:
-            inv_str = ", ".join(
-                f"{item.get('name', '?')}x{item.get('count', 1)}"
-                if isinstance(item, dict)
-                else str(item)
-                for item in inv_items
-            )
-        else:
-            inv_str = str(inv) if inv is not None else ""
+            raw_inv = situation.get("inventory")
+            inv_str = raw_inv if isinstance(raw_inv, str) and raw_inv else ""
+
+        health = snap["health"] if snap["health"] is not None else "?"
+        food = snap["food"] if snap["food"] is not None else "?"
+        dim = snap["dimension"] if snap["dimension"] is not None else "?"
         parts = [
-            f"health={vitals.get('health', '?')}",
-            f"food={vitals.get('food', '?')}",
-            f"dim={situation.get('dimension', '?')}",
+            f"health={health}",
+            f"food={food}",
+            f"dim={dim}",
             f"pos={pos_str}",
         ]
         if inv_str:
             parts.append(f"inv=[{inv_str}]")
+
+        if snap["on_ground"] is False and not snap["in_water"]:
+            parts.append("stance=airborne")
+        if snap["in_lava"] is True:
+            parts.append("in_lava=true")
+        if snap["in_water"] is True:
+            parts.append("in_water=true")
+        if snap["phase"]:
+            parts.append(f"phase={snap['phase']}")
+        if snap["activity"] and snap["activity"] != "idle":
+            parts.append(f"activity={snap['activity']}")
+
+        nearby = snap["nearby"]
+        mobs = [m for m in nearby["mobs"] if m.get("kind") not in _IGNORED_MOB_KINDS]
+        for label, entries, limit, name_key, counted in (
+            ("hostiles", nearby["hostiles"], 6, "name", False),
+            ("mobs", mobs, 6, "name", True),
+            ("players", nearby["players"], 4, "username", False),
+            ("drops", nearby["dropped_items"], 6, "name", True),
+        ):
+            shown = sorted(entries, key=_dist_sort_key)[:limit]
+            if shown:
+                text = ", ".join(
+                    e[name_key] + (f"x{e['count']}" if counted else "") + _fmt_dist_suffix(e["distance"])
+                    for e in shown
+                )
+                parts.append(f"{label}=[{text}]")
         line = " ".join(parts)
     elif status is None:
         line = "(unavailable)"
@@ -162,6 +412,14 @@ def _is_turn_boundary(content: types.Content) -> bool:
     return not parts or not all(p.function_response is not None for p in parts)
 
 
+def _turn_has_tool_use(turn: list[types.Content]) -> bool:
+    return any(
+        part.function_call is not None or part.function_response is not None
+        for content in turn
+        for part in (content.parts or [])
+    )
+
+
 def _shorten_one_line(value: Any, max_chars: int) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str) if isinstance(value, (dict, list)) else str(value)
     one_line = " ".join(text.split())
@@ -197,6 +455,116 @@ def _shorten_turn_results(turn: list[types.Content], max_result_chars: int) -> l
     return shortened
 
 
+def _cap_scalar(val: Any, max_len: int = 240) -> str | int | float | bool | None:
+    if val is None or not isinstance(val, (str, int, float, bool)):
+        return None
+    if isinstance(val, str) and len(val) > max_len:
+        return val[: max_len - 3] + "..."
+    return val
+
+
+def _hoist_bounded_fields(resp: dict[str, Any]) -> dict[str, Any]:
+    """Preserve top-level and nested async/sync outcome fields before truncating oversized responses."""
+    compact: dict[str, Any] = {}
+
+    def _set_if_missing(dest_key: str, raw_val: Any) -> None:
+        if dest_key in compact:
+            return
+        capped = _cap_scalar(raw_val)
+        if capped is not None:
+            compact[dest_key] = capped
+
+    for key in ("state", "wakeReason", "actionId", "action", "status", "code", "error", "ok", "isError"):
+        _set_if_missing(key, resp.get(key))
+
+    output = resp.get("output")
+    if isinstance(output, dict):
+        _set_if_missing("action", output.get("action"))
+        out_result = output.get("result")
+        if isinstance(out_result, dict):
+            _set_if_missing("status", out_result.get("status"))
+            _set_if_missing("code", out_result.get("code"))
+            _set_if_missing("error", out_result.get("error"))
+        _set_if_missing("status", output.get("status"))
+        _set_if_missing("code", output.get("code"))
+        _set_if_missing("error", output.get("error"))
+
+    result = resp.get("result")
+    if isinstance(result, dict):
+        _set_if_missing("status", result.get("status"))
+        _set_if_missing("code", result.get("code"))
+        _set_if_missing("error", result.get("error"))
+
+    return compact
+
+
+def _bound_current_turn_results(turn: list[types.Content], max_chars: int) -> list[types.Content]:
+    if max_chars <= 0:
+        return turn
+    bounded: list[types.Content] = []
+    for content in turn:
+        parts = content.parts or []
+        if not any(p.function_response is not None for p in parts):
+            bounded.append(content)
+            continue
+        changed = False
+        new_parts: list[types.Part] = []
+        for part in parts:
+            if part.function_response is None:
+                new_parts.append(part)
+                continue
+            fr = part.function_response
+            serialized = json.dumps(fr.response, ensure_ascii=False, default=str)
+            if len(serialized) <= max_chars:
+                new_parts.append(part)
+                continue
+            changed = True
+            compact = _hoist_bounded_fields(fr.response) if isinstance(fr.response, dict) else {}
+            compact["truncated"] = True
+            overhead = len(json.dumps({**compact, "summary": ""}, ensure_ascii=False, default=str))
+            summary_budget = max(0, max_chars - overhead)
+            compact["summary"] = _shorten_one_line(fr.response, summary_budget) if summary_budget >= 4 else ""
+            # Re-measure after JSON escaping (quotes in summary add backslashes) so serialized size <= max_chars.
+            while summary_budget > 0:
+                encoded_len = len(json.dumps(compact, ensure_ascii=False, default=str))
+                if encoded_len <= max_chars:
+                    break
+                summary_budget = max(0, summary_budget - (encoded_len - max_chars))
+                compact["summary"] = _shorten_one_line(fr.response, summary_budget) if summary_budget >= 4 else ""
+            new_parts.append(
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id=fr.id,
+                        name=fr.name,
+                        response=compact,
+                    )
+                )
+            )
+        bounded.append(types.Content(role=content.role, parts=new_parts) if changed else content)
+    return bounded
+
+
+def _filter_end_game_tools(llm_request: LlmRequest, dimension: str | None) -> None:
+    """Gate END_GAME tool schemas out of prompts when observed dimension is known and not the_end."""
+    if dimension is None:
+        return
+    norm_dim = dimension.strip().lower().removeprefix("minecraft:")
+    if not norm_dim or norm_dim == "the_end":
+        return
+    if llm_request.config is None or not llm_request.config.tools:
+        return
+
+    filtered_tools: list[Any] = []
+    for tool in llm_request.config.tools:
+        if isinstance(tool, types.Tool) and tool.function_declarations:
+            kept = [fd for fd in tool.function_declarations if fd.name not in END_GAME]
+            if kept:
+                filtered_tools.append(tool.model_copy(update={"function_declarations": kept}))
+        else:
+            filtered_tools.append(tool)
+    llm_request.config.tools = filtered_tools
+
+
 def make_bounded_prompt_callback(
     role: Role,
     status_fn: Callable[[], Any],
@@ -205,8 +573,9 @@ def make_bounded_prompt_callback(
     death_tracker: DeathTracker | None = None,
     max_turns: int = 8,
     max_result_chars: int = 160,
+    max_current_result_chars: int = 2400,
 ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
-    """Create an ADK before_model_callback that keeps prompt context bounded to max_turns."""
+    """Create an ADK before_model_callback that keeps prompt context bounded and prefix-cache friendly."""
     team = team_list()
     sys_text = role.instructions if team in role.instructions else f"{role.instructions}\n{team}"
 
@@ -215,9 +584,13 @@ def make_bounded_prompt_callback(
             llm_request.config = types.GenerateContentConfig()
         llm_request.config.system_instruction = sys_text
 
+        raw_status = status_fn()
+        snap = extract_status_snapshot(raw_status)
+        _filter_end_game_tools(llm_request, snap["dimension"])
+
         death = death_tracker.for_turn(callback_context.invocation_id) if death_tracker is not None else None
         header = "\n".join([
-            _format_status(status_fn(), death),
+            format_status_line(raw_status, death),
             _format_notes(notes_fn()),
             _format_chat(chat_fn()),
         ])
@@ -229,13 +602,33 @@ def make_bounded_prompt_callback(
             else:
                 turns[-1].append(content)
 
-        kept_turns = turns[-max_turns:] if max_turns > 0 else []
-        trimmed_contents: list[types.Content] = [
-            types.Content(role="user", parts=[types.Part(text=header)])
-        ]
-        for idx, turn in enumerate(kept_turns):
-            is_older = idx < len(kept_turns) - 1
-            trimmed_contents.extend(_shorten_turn_results(turn, max_result_chars) if is_older else turn)
+        # Require a tool call on the first LLM call of a turn (and drop prior text-only turns)
+        # so weak models cannot lock the sliding window into a short-text degeneration loop.
+        current_needs_tool = bool(turns) and not _turn_has_tool_use(turns[-1])
+        llm_request.config.tool_config = types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode=(
+                    types.FunctionCallingConfigMode.ANY
+                    if current_needs_tool
+                    else types.FunctionCallingConfigMode.AUTO
+                )
+            )
+        )
+
+        useful_turns = [t for t in turns[:-1] if _turn_has_tool_use(t)] + turns[-1:] if turns else []
+        kept_turns = useful_turns[-max_turns:] if max_turns > 0 else []
+
+        # Place shortened older turns BEFORE the live mutating status/notes/chat header so
+        # the prompt prefix stays KV-cacheable across turns while the current turn stays fresh.
+        header_content = types.Content(role="user", parts=[types.Part(text=header)])
+        if kept_turns:
+            trimmed_contents: list[types.Content] = []
+            for turn in kept_turns[:-1]:
+                trimmed_contents.extend(_shorten_turn_results(turn, max_result_chars))
+            trimmed_contents.append(header_content)
+            trimmed_contents.extend(_bound_current_turn_results(kept_turns[-1], max_current_result_chars))
+        else:
+            trimmed_contents = [header_content]
 
         llm_request.contents = trimmed_contents
         return None

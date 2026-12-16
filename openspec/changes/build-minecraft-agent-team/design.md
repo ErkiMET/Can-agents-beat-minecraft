@@ -75,7 +75,8 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
   - each name is 3–16 characters of `[A-Za-z0-9_]`
   - all names are different
   - no name is `Server` or `Rcon`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
-- **The names don't say the role.** Each player's instructions list the teammates as name = role, and every chat line the loop puts into a prompt carries the sender's role (decision 13).
+- **The names don't say the role.** Each player's instructions list the teammates as `name = role` with any role-specific special tools in parentheses (for example `WillSmith = Miner-Smith (smelt_item, use_bucket)`), and every chat line the loop puts into a prompt carries the sender's role (decision 13).
+- **Dimension-aware End-game schema gating.** The four `END_GAME` tools stay in every role's `role.tools` and `McpToolset` filter, while `before_model_callback` omits their declarations from `llm_request.config.tools` whenever the bot's observed dimension is known and not `the_end` (decision 14), avoiding Overworld/Nether schema token overhead.
 
 **Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
 - **Result (task 3.1, 2026-12-09):** all 25 pool tools exist in the pinned host's `tools/list` (snapshot in `tests/host_tools.txt`); it exposes no `debug_*` tools. `memory/harness.json` holds per-role `instructions`, `add_tools` and `remove_tools` over the base lists in `src/mcteam/roles.py`. Startup refuses an added tool outside the pool and a removed portal-entry or end-game tool.
@@ -85,7 +86,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 | **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `enter_nether_portal`, `enter_end_portal` |
 | Gatherer | none beyond the common set; its role is in its instructions (wood, food, wool and supplies for the team) |
 | Miner-Smith | `smelt_item`, `use_bucket` |
-| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` |
+| Portal-Nether | `smelt_item`, `use_bucket`, `build_structure`, `activate_portal` |
 | Pearls-Navigator | `barter`, `locate_stronghold` |
 | **End game, all roles** | `destroy_end_crystal`, `shoot_dragon`, `attack_dragon_perch`, `prepare_dragon_perch` |
 
@@ -99,7 +100,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
   - **Sleep:** `enter_end_portal` refuses unless the bot has slept in a bed within 128 blocks during the session, which is another reason `sleep` is common.
   - **Cost:** the filter no longer stops a player from doing another role's basic work. That drift is left to the admin (decision 7). The filter still guarantees that only the right role builds and lights portals, barters or locates the stronghold.
 - **`sleep`:** the default `playersSleepingPercentage` is kept, so a night only passes when every Overworld player is asleep. The main value of the tool is setting the respawn point.
-- **`smelt_item`** stays with the Miner-Smith at first. Task 7.4, or SIM within the allowed pool, can make it common.
+- **`smelt_item`** belongs to the Miner-Smith and the Portal-Nether, so the Portal-Nether can smelt its own iron for flint and steel. In the first full run it had mined iron ore but could not smelt it, and no iron was ever made. Rejected: asking the Miner-Smith and falling back after no reply, because weak models track waiting badly and a promise to deliver guarantees nothing. Task 7.4, or SIM within the allowed pool, can make it common.
 - **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team. The Portal-Nether and Pearls-Navigator instructions say to use `allow_without_shield` when they have no shield.
 - **Excluded for every role:**
   - `debug_*` and `raw_action`
@@ -111,10 +112,11 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 - **Chat rate limit:** the role guard counts each player's `send_message` calls in a sliding window, for example at most 3 per 10 s. Vanilla kicks non-op players for chat spam at roughly 10 quick messages, so the limit keeps bots well below that. Extra messages are refused and logged.
 - **Chat length limit:** the role guard refuses chat text over 200 characters. Longer text would be split into several messages, and each one would count towards spam protection.
 
-### 4. Async actions: short initial wait, then `wait_for_action`
-Foreground calls are sent with a bounded `wait_timeout_ms` (default 5000) and a unique `submission_id`. If the result is `pending`, the player's next turns use `wait_for_action` with 30-60 s waits, or check `view_status`. The MCP client's HTTP timeout is set above the longest wait (for example 180 s), so ADK never times out a call that is legitimately waiting.
-- **Why:** this follows mine-ai-mcp's documented protocol, and it keeps each tool call shorter than any client timeout.
-- **Guard:** a wrapper adds `submission_id` automatically. If the server returns `RESULT_NOT_RETRIEVED`, the error text tells the model which action to wait for.
+### 4. Async actions: bounded initial wait, JSON responses, and compact projection
+Foreground calls are sent with a bounded `wait_timeout_ms` (default 30 s, max 60 s; configurable on `AsyncActionWrapper`) and a unique `submission_id`. If the result is `pending`, the player's next turns use `wait_for_action` with 30–60 s waits, or check `view_status`. The MCP client's HTTP timeout is set above the longest wait (180 s), so ADK never times out a call that is legitimately waiting.
+- **Why:** mine-ai-mcp supports waits up to 120 s natively; raising the default from 5 s to 30 s avoids redundant `wait_for_action` LLM round-trips while keeping calls well under the 180 s HTTP timeout.
+- **JSON enforcement and projection:** `AsyncActionWrapper` injects `response_format="json"` on MCP tool calls (excluding non-MCP note tools) so tool outputs return structured JSON instead of multi-kilobyte markdown blobs. Its `after_tool_callback` projects MCP envelopes and oversized (>1500-char) markdown responses into a compact dict for the LLM (stripping duplicate `content`, `survivalPolicy`, `survival`, `request`, and `endFight` outside `the_end`) while `run.jsonl` logs the full raw response (or `RESULT_NOT_RETRIEVED` rewrite) alongside typed error codes extracted from structured JSON and markdown fallbacks.
+- **Guard:** the wrapper adds `submission_id` automatically. If the server returns `RESULT_NOT_RETRIEVED`, the error text tells the model which action to wait for.
 
 ### 5. The intent is mine-ai-mcp's `rationale`, checked in code
 Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 1–200 characters saying why the action advances the current goal. `McpToolset` passes each tool's input schema to the model unchanged, so the model sees `rationale` as a required parameter on every call. The rationale is the call's intent.
@@ -144,7 +146,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 The admin has no bot of its own. Everything it observes already comes from the orchestrator and the server log.
 - **Read tools:**
   - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13). It returns at most the newest 50 unread lines, to keep the admin's prompt bounded. When older unread lines are dropped, the first line says so, as `(skipped N older lines)`; the dropped lines stay in `latest.log`.
-  - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
+  - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. Before sending statuses to the Admin LLM, `summarize_player_status` projects each entry to a compact summary (`available`, `age_s`, `health`, `food`, `dimension`, `pos`, `on_ground`, `activity`, and top 8 `inventory` stacks), dropping large `endFight`, `nearby`, `tools`, `mobility`, and `survivalPolicy` blobs. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
   - **Intents and actions:** the players' recent intents, tool calls and results, from the orchestrator's in-memory trace.
 - **The only acting tool is `whisper(player, text)`:**
   - **Validation, in Python first:** the name must be a teammate, the text must be one line of at most 200 characters with no leading `/`, and the per-player cool-down must have passed.
@@ -152,7 +154,7 @@ The admin has no bot of its own. Everything it observes already comes from the o
   - **What the player sees:** a whisper from `Rcon` (Minecraft 1.21.4's RCON command source).
 - **Review cadence:** the admin runs a review turn on a fixed cadence (for example every 60 s) instead of continuously.
 - **Drift detection is split between model and code:**
-  - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. The call returns structured output, not free text.
+  - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. The call asks for strict JSON only; `parse_admin_batch` strips markdown fences and extracts valid JSON objects or bare label lists even from prose-wrapped replies. When a reply still cannot be parsed or validated, it drops the batch and logs both a warning and a `recovery` record (`agent: "Admin"`, `reason: "admin_batch_dropped"`, `raw_len`, and a secret-redacted `<=200`-char `preview`).
   - **Why labels and not a code rule:** the tool filter already blocks out-of-role tools, so the drift that remains is visible only in what a player does with its common tools, for example the Portal-Nether player farming wheat with `collect_block`.
   - **Threshold, in code:** code keeps a sliding window of the last N labels per player and starts strict (for example M = 5 of N = 6). It allows a whisper only when at least M labels are `off_role`, no teammate chat in the window asked that player for that work, and the cool-down has passed. Erring towards silence is deliberate: a missed correction costs little, but a wrong one distracts a player that was doing the right thing.
   - **Whisper text:** only after the threshold is met does the admin's model write the whisper text, which goes through the validation above.
@@ -218,7 +220,7 @@ A log watcher tails the server's `latest.log` for advancements, deaths and chat.
   - **No `forceload`:** it would change how the world ticks.
 
 ### 10. Run log: JSON Lines plus a minimal live view
-`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `position`, `explored`, `llm_call`, `drift`, `recovery`, `sim`, `summary`}. `llm_call` holds the agent, latency, token counts, and the error and retry count if any. `drift` holds the admin's labels and threshold decisions (decision 7). `recovery` holds disconnects, reconnects, host restarts and turn-limit stops (decision 15). `chat` and `whisper` records carry `filtered: true` when the sender filter (decision 13) kept them from the agents. `position` and `explored` feed the world view (decision 12). `intent` records carry `kind` (`action` or `info`, decision 5). The summary's `end_reason` is exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`. These values are fixed before the first run, so runs stay comparable. The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers, the Lehmus key and the RCON password before writing.
+`runs/<timestamp>/run.jsonl` holds one record per event with `type` ∈ {`run_start`, `intent`, `tool_call`, `tool_result`, `refusal`, `chat`, `whisper`, `game_event`, `ladder`, `position`, `explored`, `llm_call`, `drift`, `recovery`, `sim`, `summary`}. `llm_call` holds the agent, `duration_ms`, additive `queue_wait_ms` and `inference_ms` (splitting semaphore wait from model inference), token counts, additive `finish_reason` and `response_preview` when `output_tokens <= 5`, and the error and retry count if any. `drift` holds the admin's labels and threshold decisions (decision 7). `recovery` holds disconnects, reconnects, host restarts, turn-limit stops (decision 15) and dropped Admin label batches (`reason: "admin_batch_dropped"` with `raw_len` and redacted `preview`, decision 7). `chat` and `whisper` records carry `filtered: true` when the sender filter (decision 13) kept them from the agents. `position` and `explored` feed the world view (decision 12). `intent` records carry `kind` (`action` or `info`, decision 5). The summary's `end_reason` is exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`. Alongside the original counts, `summary` includes additive `failed_tool_calls.by_code` (resolved error codes), duration-normalized `rates` (`deaths_per_hour`, `failed_tool_calls_per_hour`, `refusals_per_hour`, `tool_calls_per_hour`, `llm_calls_per_hour`), and per-agent `time_budget` (`llm_time_s`, `llm_time_pct`, `queue_wait_s`, `tool_calls`, `wait_for_action_calls`, `max_llm_calls_hits`, `still_pct`). These values are additive and fixed so runs across durations stay comparable. The live view starts as a colourised terminal tail that follows the log file. A small web page that streams the same file is optional. A redaction filter removes `Authorization` headers, the Lehmus key and the RCON password before writing.
 
 ### 11. Process supervision in one launcher
 The package lives in `src/mcteam/` and is managed with uv (`uv sync`; `requires-python >=3.12`). `uv run python -m mcteam run [--minutes N]` performs the full sequence. `--minutes` defaults to 30.
@@ -226,7 +228,7 @@ The package lives in `src/mcteam/` and is managed with uv (`uv sync`; `requires-
 2. checks that the mine-ai-mcp clone in `server/mine-ai-mcp/` is at the pinned commit, and refuses to start otherwise
 3. restores the pristine world from `worlds/seed-97996358.tar`
 4. starts the server and waits for "Done"
-5. starts 4 mine-ai-mcp hosts with `bun server/mine-ai-mcp/src/server/host.ts --listen-port <port> --data-root <fresh run dir> --username <bot name>` on ports 25575–25578, then waits on `/health`
+5. starts 4 mine-ai-mcp hosts with `bun server/mine-ai-mcp/src/server/host.ts --listen-port <port> --data-root <fresh run dir> --username <bot name>` on ports 25575–25578, then waits on `/health`. A host that does not become healthy is stopped and started again, up to 3 attempts with a short backoff (also used for mid-run restarts). This is a workaround: mine-ai-mcp's fixed 5 s heartbeat watchdog can kill a slow cold start, and it has no flag to change it
 6. starts the position sampler (decision 12). The map server starts only if it has been built (Priorities).
 7. builds the agents (players, admin, Proposer, Selector) and runs the map-leak check over the built agent definitions and harness, refusing to start if any leak is found
 8. runs the agents
@@ -300,13 +302,18 @@ A 30-minute run produces hundreds of turns per player, and every `view_status` o
   - calls `view_status` once, which also fills the admin's status cache (decision 7)
 
   The model never gets `read_recent_events` (decision 3), so a weak model can't forget to check chat, and nothing competes for the cursor.
-- Each player loop owns its prompt. Every turn, it rebuilds the request from:
-  - the system instructions: role, harness and the team list (name = role)
-  - a compact status line (health, food, dimension, position, key inventory)
-  - the latest team notes
-  - new filtered chat and whispers since the last turn, each line labelled with the sender's role
-  - the last K turns (for example K = 8), with old tool results shortened to one line
-- In ADK this is done with a `before_model_callback` that trims `llm_request.contents` to the window. The session still stores everything, and the run log keeps the full record.
+- Each player loop owns its prompt (`PlayerLoop` wires its own bounded `before_model_callback` directly to its status, chat and death tracker). Every turn, `before_model_callback` rebuilds `llm_request.contents` in **prefix-stable order** (`[*shortened_older_turns, header_content, *bounded_current_turn]`):
+  - the system instructions: role, harness and the team list (`name = role` with special tools in parentheses)
+  - the last K tool-using prior turns (for example K = 8), with old tool results shortened to one line; completed prior turns with zero tool use are dropped before slicing so empty-reply loops cannot poison the prefix
+  - a live header placed **after** older turns (so older turns stay a stable KV cache prefix):
+    - a compact status line (`format_status_line`, backed by shared `extract_status_snapshot`): `health`, `food`, `dimension`, `position`, up to 16 inventory stacks, footing (`stance=airborne`, `in_water`, `in_lava`), clock `phase`, non-idle `activity`, and compact nearby `hostiles`, `mobs`, `players` and `drops`
+    - the latest team notes
+    - new filtered chat and whispers since the last turn, each line labelled with the sender's role
+  - the current turn's messages and tool responses, with oversized current-turn tool responses bounded (`max_current_result_chars=2400`)
+- **Tool-choice and schema guards in `before_model_callback`:**
+  - Sets `tool_config` mode to `ANY` on the first model call of a turn (before any tool has run in the current turn) and `AUTO` once a tool call has occurred, preventing text-only empty-turn loops.
+  - Filters `END_GAME` tool declarations out of `llm_request.config.tools` whenever the observed dimension is known and not `the_end` (keeping them automatically in `the_end` or when dimension is unknown).
+- The session still stores everything, and the run log keeps the full record.
 - A turn is capped with `RunConfig(max_llm_calls=…)`, for example 6. Hitting the cap ends the turn, logs a `recovery` record and starts a new turn.
 - A death is added to the next turn's status line as "you died (cause), items dropped at last position", which covers recovery after death. The death comes from the bot's own event feed, or from the log watcher, whichever reports it first.
 - **Alternative:** summarising old turns with an extra LLM call. Deferred, because it doubles the calls per player. The window plus team notes is tried first.
@@ -321,7 +328,7 @@ A 30-minute run produces hundreds of turns per player, and every `view_status` o
   - A supervisor task polls each host's `/health` and watches the log watcher for kick and leave lines.
   - When a bot is gone, that player's loop pauses. The host is given a fixed time to reconnect, after which it is restarted with the same `--data-root`, and the player then resumes. Other players keep playing.
   - Each restart is a `recovery` record and is counted in the summary.
-  - **Session expiry:** the host closes an MCP session after 30 minutes without traffic. After any pause, or on a "missing or invalid session" error, the player's toolset reconnects before the player resumes.
+  - **Session encapsulation and expiry:** `BotSession` (`src/mcteam/session.py`) hides bot transport and lifecycle behind one seam with two adapters: `McpBotSession` (owning the same-task `_McpObserver` and role-filtered `McpToolset`) for live runs, and `FakeBotSession` (owning the offline fake toolset, advancing event cursor, and dry-run state) for dry runs. Because the host closes an MCP session after 30 minutes without traffic, `session.reconnect(agent)` resets the observer, swaps the toolset, and refreshes `agent.tools` (preserving non-MCP note tools) after any pause, loop error, or "missing or invalid session" error, and `session.close()` tears both down cleanly.
 - **End conditions:** the orchestrator's main task waits on the first of these: time-box, verified dragon kill (decision 9), operator interrupt or LLM unavailable. It then cancels the agent tasks and runs the normal teardown.
 
 ### 16. Offline dry run and tests

@@ -59,6 +59,7 @@
 ## 3. Player agents
 
 - [x] 3.1 Write the four role definitions and the base harness `memory/harness.json`. Each role definition has its instructions, its bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`), the team list (name = role) and its tool allow-list from the table in design decision 3. Also write the allowed-tool pool constant. The instructions include the shield guidance: the Miner-Smith crafts shields for the team, and Portal-Nether and Pearls-Navigator use `allow_without_shield` when they have none.
+- [x] 3.1a Give Portal-Nether `smelt_item` so it can smelt its own iron (design decision 3). Verified with the roster tests in `tests/test_roles.py`; not yet seen in a live run.
 
   Verify with tests that:
   - each role's tool list contains only tool names the pinned host exposes, within the pool
@@ -143,6 +144,7 @@
 ## 7. Integration and first runs
 
 - [x] 7.1 Implement the single launcher `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, with `--minutes` defaulting to 30. Follow the sequence, end conditions and teardown from design decisions 11 and 15. Verify that a full start → Ctrl-C leaves no orphan Java, Bun or Node processes, and that a 2-minute time-box ends the run with end reason `time_box`.
+- [x] 7.1a Retry a host that fails to start, up to 3 attempts with backoff. Verified with fake-process tests in `tests/test_runtime.py`; not yet seen in a live run.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

@@ -3,6 +3,7 @@
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -252,6 +253,9 @@ def default_health_check(url: str) -> bool:
         return False
 
 
+HOST_START_ATTEMPTS = 3
+
+
 class HostManager:
     """Manages per-player mine-ai-mcp host processes."""
 
@@ -266,6 +270,7 @@ class HostManager:
         startup_timeout: float = 30.0,
         poll_interval: float = 0.2,
         minecraft_port: int = 25565,
+        retry_backoff_s: float = 5.0,
     ) -> None:
         self.mine_ai_mcp_dir = mine_ai_mcp_dir
         self.data_root = data_root
@@ -276,7 +281,10 @@ class HostManager:
         self.startup_timeout = startup_timeout
         self.poll_interval = poll_interval
         self.minecraft_port = minecraft_port
+        self.retry_backoff_s = retry_backoff_s
         self.procs: list[tuple[str, Any]] = []
+        # Set by stop(): a mid-run restart runs in a thread that teardown cannot cancel.
+        self._stopping = threading.Event()
 
     def verify_commit(self) -> str:
         """Verify `mine-ai-mcp` HEAD matches `pinned_commit`."""
@@ -310,15 +318,31 @@ class HostManager:
         return proc
 
     def _start_and_wait(self, bot: str, port: int) -> None:
-        proc = self._start_one(bot, port)
-        if not self._wait_healthy(proc, port):
+        # Retried because mine-ai-mcp's fixed 5 s heartbeat watchdog can kill a slow cold start.
+        for attempt in range(1, HOST_START_ATTEMPTS + 1):
+            if self._stopping.is_set():
+                break
+            proc = self._start_one(bot, port)
+            if self._wait_healthy(proc, port):
+                return
             _terminate_proc(proc)
             self.procs = [(n, p) for n, p in self.procs if p is not proc]
-            raise RuntimeError(f"Host for bot {bot!r} on port {port} failed health check")
+            print(
+                f"Host for bot {bot!r} on port {port}: start attempt {attempt}/{HOST_START_ATTEMPTS} failed",
+                file=sys.stderr,
+            )
+            if attempt < HOST_START_ATTEMPTS:
+                self._stopping.wait(self.retry_backoff_s * attempt)
+        if self._stopping.is_set():
+            raise RuntimeError(f"Host for bot {bot!r} not started: host manager stopped")
+        raise RuntimeError(
+            f"Host for bot {bot!r} on port {port} failed health check after {HOST_START_ATTEMPTS} attempts"
+        )
 
     def start(self, bots: Sequence[tuple[str, int]] | None = None) -> None:
         """Verify commit, start all host processes, and wait for `/health` on each."""
         self.verify_commit()
+        self._stopping.clear()
         targets = list(bots) if bots is not None else [
             (bot, FIRST_PORT + i) for i, bot in enumerate(BOTS.values())
         ]
@@ -347,7 +371,7 @@ class HostManager:
     def _wait_healthy(self, proc: Any, port: int) -> bool:
         url = health_url(port)
         deadline = time.monotonic() + self.startup_timeout
-        while time.monotonic() < deadline:
+        while not self._stopping.is_set() and time.monotonic() < deadline:
             if proc.poll() is not None:
                 return False
             if self._health_check(url):
@@ -357,6 +381,7 @@ class HostManager:
 
     def stop(self) -> None:
         """Stop all started host processes cleanly."""
+        self._stopping.set()
         for _, proc in reversed(self.procs):
             _terminate_proc(proc)
         self.procs.clear()

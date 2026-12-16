@@ -5,26 +5,42 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent, RunConfig
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.models import LlmRequest, LlmResponse
 from google.adk.runners import InMemoryRunner
+from google.adk.tools import FunctionTool
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
 from google.genai import types
 from mcp.client import streamable_http
 
-from mcteam.context import TURN_RUN_CONFIG, DeathTracker, run_bounded_turn
-from mcteam.guards import NON_FOREGROUND_TOOLS, PlayerGuards
+from mcteam.context import (
+    TURN_RUN_CONFIG,
+    DeathTracker,
+    extract_status_snapshot,
+    make_bounded_prompt_callback,
+    run_bounded_turn,
+)
+from mcteam.guards import NON_FOREGROUND_TOOLS, NOTE_TOOLS, PlayerGuards
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, Role
+from mcteam.summary import extract_error_code
 
 BOT_TO_ROLE: dict[str, str] = {bot: role for role, bot in BOTS.items()}
-DEFAULT_WAIT_TIMEOUT_MS = 5000
+DEFAULT_WAIT_TIMEOUT_MS = 30_000
+DEFAULT_MAX_WAIT_TIMEOUT_MS = 60_000
+MAX_MARKDOWN_CONTENT_CHARS = 1500
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
+
+_MARKDOWN_FAILURE_RE = re.compile(r"\*\*Status:\*\*\s*failed|\*\*Observed stop:\*\*|Refused\s*\(|MCP error -32602")
+_PROJECT_STRIP_KEYS = frozenset({"survivalPolicy", "request", "survival"})
 
 
 def _unwrap_tool_payload(response: Any) -> Any:
@@ -52,13 +68,272 @@ def _clamp_timeout_ms(raw: Any, default_ms: int, max_ms: int) -> int:
     return min(max(1, parsed), max_ms)
 
 
+def _accepts_response_format(tool: Any) -> bool:
+    """Return True if a tool accepts mine-ai-mcp's `response_format` parameter."""
+    fn = getattr(tool, "func", None)
+    if isinstance(tool, FunctionTool) or callable(fn):
+        target = fn if callable(fn) else tool
+    elif callable(tool):
+        target = tool
+    else:
+        return True
+    try:
+        sig = inspect.signature(target)
+    except (TypeError, ValueError):
+        return False
+    if "response_format" in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    suffix = "...[truncated]"
+    return text[: max(0, max_chars - len(suffix))] + suffix
+
+
+def _join_content_text(response: dict[str, Any]) -> str:
+    content = response.get("content")
+    if not isinstance(content, list):
+        return ""
+    chunks = [
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"]
+    ]
+    return "\n".join(chunks)
+
+
+def _extract_code_from_text(text: str) -> str | None:
+    if not text:
+        return None
+    # Delegate to summary.extract_error_code so player.py and summary.py agree 100% on text codes.
+    code = extract_error_code("tool_error", {"content": [{"type": "text", "text": text}]})
+    return None if not code or code == "tool_error" else code
+
+
+def _iter_response_dicts(response: Any) -> list[dict[str, Any]]:
+    if not isinstance(response, dict):
+        return []
+    ordered: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    def _add(obj: Any) -> None:
+        if isinstance(obj, dict) and id(obj) not in seen:
+            seen.add(id(obj))
+            ordered.append(obj)
+
+    def _add_nested(root: Any) -> None:
+        if not isinstance(root, dict):
+            return
+        output = root.get("output")
+        if isinstance(output, dict):
+            _add(output.get("result"))
+            _add(output)
+        _add(root.get("result"))
+        _add(root)
+
+    sc = response.get("structuredContent")
+    if isinstance(sc, dict):
+        inner = sc.get("response")
+        data = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
+        _add_nested(data)
+        _add(sc)
+    _add_nested(response)
+    return ordered
+
+
+def _collect_error_texts(response: Any, candidates: list[dict[str, Any]]) -> list[str]:
+    texts: list[str] = []
+    for candidate in candidates:
+        err = candidate.get("error")
+        if isinstance(err, str) and err.strip():
+            texts.append(err)
+    if isinstance(response, dict):
+        sc = response.get("structuredContent")
+        if isinstance(sc, dict):
+            inner = sc.get("response")
+            if isinstance(inner, dict) and isinstance(inner.get("markdown"), str) and inner["markdown"].strip():
+                texts.append(inner["markdown"])
+        joined = _join_content_text(response)
+        if joined:
+            texts.append(joined)
+    return texts
+
+
+def _is_error_response(response: Any, candidates: list[dict[str, Any]]) -> bool:
+    is_explicit_non_error = isinstance(response, dict) and response.get("isError") is False
+    has_partial_status = any(c.get("status") == "partial" for c in candidates)
+    for candidate in candidates:
+        if candidate.get("isError") is True:
+            return True
+        if candidate.get("ok") is False:
+            return True
+        if candidate.get("state") in ("refused", "failed", "error", "storage_failed"):
+            return True
+        if candidate.get("status") in ("failed", "cancelled", "error"):
+            return True
+        if candidate.get("error"):
+            # Partial results kept some ground (mine-ai-mcp mcp.ts:140): only total stops are errors.
+            if candidate.get("status") == "partial" or (is_explicit_non_error and has_partial_status):
+                continue
+            return True
+    if isinstance(response, dict) and not is_explicit_non_error and response.get("state") != "settled":
+        sc = response.get("structuredContent")
+        inner = sc.get("response") if isinstance(sc, dict) else None
+        md = inner.get("markdown") if isinstance(inner, dict) and isinstance(inner.get("markdown"), str) else ""
+        content_text = _join_content_text(response)
+        for text in (md, content_text):
+            if text and _MARKDOWN_FAILURE_RE.search(text):
+                return True
+    return False
+
+
+def extract_tool_error_code(response: Any) -> str | None:
+    """Extract a normalized machine-readable error code from a failing tool response, if present."""
+    candidates = _iter_response_dicts(response)
+    if not _is_error_response(response, candidates):
+        return None
+    for candidate in candidates:
+        code = candidate.get("code")
+        if code:
+            return str(code)
+    for text in _collect_error_texts(response, candidates):
+        code = _extract_code_from_text(text)
+        if code:
+            return code
+    return None
+
+
+def extract_tool_error(response: Any) -> str | None:
+    """Return a concise error code or message if a tool response indicates failure or refusal."""
+    candidates = _iter_response_dicts(response)
+    if not _is_error_response(response, candidates):
+        return None
+    code = extract_tool_error_code(response)
+    if code is not None:
+        return code
+    for candidate in candidates:
+        if candidate.get("error"):
+            return str(candidate["error"])
+        if candidate.get("ok") is False:
+            return str(candidate.get("reason") or "tool_failed")
+        state = candidate.get("state")
+        if state in ("refused", "failed", "error", "storage_failed"):
+            return str(state)
+        status = candidate.get("status")
+        if status in ("failed", "cancelled", "error"):
+            return str(status)
+        if candidate.get("isError") is True:
+            return "tool_error"
+    return "tool_error"
+
+
+def _detect_dimension(value: Any, *, depth: int = 0) -> str | None:
+    if depth > 4 or not isinstance(value, dict):
+        return None
+    dim = value.get("dimension")
+    if isinstance(dim, str) and dim.strip():
+        return dim.strip().lower().removeprefix("minecraft:")
+    for key in ("situation", "result", "output"):
+        found = _detect_dimension(value.get(key), depth=depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _prune_payload(value: Any, *, keep_end_fight: bool) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: _prune_payload(v, keep_end_fight=keep_end_fight)
+            for k, v in value.items()
+            if k not in _PROJECT_STRIP_KEYS and (keep_end_fight or k != "endFight")
+        }
+    if isinstance(value, list):
+        return [_prune_payload(item, keep_end_fight=keep_end_fight) for item in value]
+    return value
+
+
+def project_tool_response(
+    response: Any,
+    *,
+    max_text_chars: int = MAX_MARKDOWN_CONTENT_CHARS,
+) -> dict[str, Any] | None:
+    """Project an MCP envelope or huge markdown response into a compact LLM-facing dict.
+
+    Returns None for small plain dicts so callers/tests receive the original object untouched.
+    """
+    if not isinstance(response, dict):
+        return None
+
+    sc = response.get("structuredContent")
+    if isinstance(sc, dict):
+        inner = sc.get("response")
+        if isinstance(inner, dict) and inner.get("format") == "markdown" and isinstance(inner.get("markdown"), str):
+            projected: dict[str, Any] = {"text": _truncate_text(inner["markdown"], max_text_chars)}
+            if response.get("isError") is True:
+                projected["isError"] = True
+            code = extract_tool_error_code(response)
+            if code is not None:
+                projected["code"] = code
+            return projected
+
+        data: Any = inner["data"] if isinstance(inner, dict) and "data" in inner else sc
+        if isinstance(data, dict):
+            keep_end_fight = _detect_dimension(data) == "the_end"
+            projected = _prune_payload(data, keep_end_fight=keep_end_fight)
+        else:
+            projected = {"result": data}
+
+        if response.get("isError") is True:
+            projected.setdefault("isError", True)
+            code = extract_tool_error_code(response)
+            if code is not None:
+                projected.setdefault("code", code)
+            has_inner_error = bool(projected.get("error"))
+            res_obj = projected.get("result")
+            if not has_inner_error and isinstance(res_obj, dict):
+                has_inner_error = bool(res_obj.get("error"))
+            out_obj = projected.get("output")
+            if not has_inner_error and isinstance(out_obj, dict):
+                out_res = out_obj.get("result")
+                has_inner_error = bool(out_obj.get("error")) or (
+                    isinstance(out_res, dict) and bool(out_res.get("error"))
+                )
+            if not has_inner_error:
+                outer_text = _join_content_text(response)
+                if outer_text:
+                    projected["error"] = _truncate_text(outer_text, 400)
+        return projected
+
+    if isinstance(response.get("content"), list):
+        joined = _join_content_text(response)
+        if len(joined) > max_text_chars:
+            projected = {"text": _truncate_text(joined, max_text_chars)}
+            if response.get("isError") is True:
+                projected["isError"] = True
+            code = extract_tool_error_code(response)
+            if code is not None:
+                projected["code"] = code
+            return projected
+
+    return None
+
+
+def _is_result_not_retrieved_override(override: dict[str, Any] | None) -> bool:
+    if not isinstance(override, dict):
+        return False
+    return override.get("ok") is False and str(override.get("error", "")).startswith("RESULT_NOT_RETRIEVED")
+
+
 class AsyncActionWrapper:
-    """Injects foreground submission metadata, bounds timeouts, and formats RESULT_NOT_RETRIEVED."""
+    """Injects JSON format & foreground submission metadata, bounds timeouts, and projects responses."""
 
     def __init__(
         self,
         default_wait_timeout_ms: int = DEFAULT_WAIT_TIMEOUT_MS,
-        max_wait_timeout_ms: int = DEFAULT_WAIT_TIMEOUT_MS,
+        max_wait_timeout_ms: int = DEFAULT_MAX_WAIT_TIMEOUT_MS,
         wait_action_default_ms: int = 30_000,
         wait_action_max_ms: int = 60_000,
     ) -> None:
@@ -72,6 +347,8 @@ class AsyncActionWrapper:
         tool_name = getattr(tool, "name", None) or str(tool)
         if not isinstance(args, dict):
             return None
+        if tool_name not in NOTE_TOOLS and _accepts_response_format(tool):
+            args["response_format"] = "json"
         if tool_name == "wait_for_action":
             if not args.get("action_id") and self.pending_action_id:
                 args["action_id"] = self.pending_action_id
@@ -101,7 +378,9 @@ class AsyncActionWrapper:
         state = payload.get("state") if is_dict else None
         code = payload.get("code") if is_dict else None
 
-        if code == "RESULT_NOT_RETRIEVED":
+        if code == "RESULT_NOT_RETRIEVED" or (
+            code is None and extract_tool_error_code(tool_response) == "RESULT_NOT_RETRIEVED"
+        ):
             action_id = (
                 (payload.get("unretrievedActionId") or payload.get("actionId") if is_dict else None)
                 or self.pending_action_id
@@ -128,7 +407,8 @@ class AsyncActionWrapper:
                 self.pending_action_id = str(ref_id)
         elif state == "settled":
             self.pending_action_id = None
-        return None
+
+        return project_tool_response(tool_response)
 
 
 def filter_events(
@@ -183,28 +463,6 @@ def make_mcp_toolset(role: Role, url: str) -> McpToolset:
     )
 
 
-def _extract_tool_error(response: Any) -> str | None:
-    """Return a concise error string if a tool response indicates failure or refusal."""
-    unwrapped = _unwrap_tool_payload(response)
-    candidates = (unwrapped,) if unwrapped is response else (unwrapped, response)
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        if candidate.get("error"):
-            err = str(candidate["error"])
-            if err.startswith("RESULT_NOT_RETRIEVED"):
-                return "RESULT_NOT_RETRIEVED"
-            return str(candidate["code"]) if candidate.get("code") else err
-        if candidate.get("isError") is True:
-            return str(candidate.get("code") or "tool_error")
-        if candidate.get("ok") is False:
-            return str(candidate.get("reason") or candidate.get("code") or "tool_failed")
-        state = candidate.get("state")
-        if state in ("refused", "failed", "error"):
-            return str(candidate.get("code") or state)
-    return None
-
-
 def create_player_agent(
     role: Role,
     model: Any,
@@ -249,15 +507,17 @@ def create_player_agent(
                 return None
             executed_calls.discard(key)
             override = wrapper.after_tool_callback(tool, args, tool_context, tool_response)
-            effective = override if override is not None else tool_response
+            # Log full raw MCP result (or RESULT_NOT_RETRIEVED rewrite) in run.jsonl while returning
+            # the compact projected dict to the LLM.
+            logged_result = override if _is_result_not_retrieved_override(override) else tool_response
             fields: dict[str, Any] = {
                 "player": role.bot,
                 "role": role.role,
                 "tool": tool_name,
                 "call_id": getattr(tool_context, "function_call_id", None),
-                "result": effective,
+                "result": logged_result,
             }
-            err = _extract_tool_error(effective)
+            err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
             run_logger.log("tool_result", **fields)
@@ -336,6 +596,12 @@ class PlayerLoop:
         on_session_error: Callable[[BaseException], Any] | None = None,
         death_tracker: DeathTracker | None = None,
         on_status: Callable[[str, Any], None] | None = None,
+        *,
+        notes_fn: Callable[[], Any] | None = None,
+        bind_bounded_prompt: bool = False,
+        max_turns: int = 8,
+        max_result_chars: int = 160,
+        max_current_result_chars: int = 2400,
     ) -> None:
         self.role = role
         self.agent = agent
@@ -353,8 +619,44 @@ class PlayerLoop:
         self.death_tracker = death_tracker if death_tracker is not None else DeathTracker()
         self.on_status = on_status
         self.latest_chat: list[str] = []
+        self.latest_status: Any = None
+        self.latest_status_snapshot: dict[str, Any] = extract_status_snapshot(None)
+        if (notes_fn is not None or bind_bounded_prompt) and self.agent.before_model_callback is None:
+            self.agent.before_model_callback = self.make_prompt_callback(
+                notes_fn=notes_fn,
+                max_turns=max_turns,
+                max_result_chars=max_result_chars,
+                max_current_result_chars=max_current_result_chars,
+            )
         self.runner = InMemoryRunner(agent=agent, app_name=app_name)
         self._session_id: str | None = None
+
+    def current_status(self) -> Any:
+        """Return the latest observed raw status payload for this bot."""
+        entry = self.status_cache.get(self.role.bot)
+        if isinstance(entry, dict) and "status" in entry:
+            return entry["status"]
+        return self.latest_status
+
+    def make_prompt_callback(
+        self,
+        notes_fn: Callable[[], Any] | None = None,
+        *,
+        max_turns: int = 8,
+        max_result_chars: int = 160,
+        max_current_result_chars: int = 2400,
+    ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
+        """Build a bounded before_model_callback directly wired to this loop's status, chat, and death tracker."""
+        return make_bounded_prompt_callback(
+            role=self.role,
+            status_fn=self.current_status,
+            notes_fn=notes_fn if notes_fn is not None else list,
+            chat_fn=lambda: self.latest_chat,
+            death_tracker=self.death_tracker,
+            max_turns=max_turns,
+            max_result_chars=max_result_chars,
+            max_current_result_chars=max_current_result_chars,
+        )
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
@@ -393,6 +695,8 @@ class PlayerLoop:
                 self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE)
             )
             status = _unwrap_tool_payload(raw_status)
+            self.latest_status = status
+            self.latest_status_snapshot = extract_status_snapshot(status)
             self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
             if self.on_status is not None:
                 self.on_status(self.role.bot, status)

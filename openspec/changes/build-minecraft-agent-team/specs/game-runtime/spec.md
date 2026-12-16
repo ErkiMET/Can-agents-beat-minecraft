@@ -36,8 +36,12 @@ The runtime SHALL start one mine-ai-mcp host per player agent, each joined to th
 - **WHEN** a run starts with four player agents
 - **THEN** four mine-ai-mcp hosts are running, each reachable on a distinct local port, each controlling a different bot in the same world
 
+#### Scenario: A host fails to start once
+- **WHEN** a mine-ai-mcp host does not become healthy on its first attempt
+- **THEN** it is stopped and started again, up to 3 attempts in total with a short backoff, and each failed attempt is reported
+
 #### Scenario: A host fails to join
-- **WHEN** any mine-ai-mcp host cannot join the server within the startup timeout
+- **WHEN** any mine-ai-mcp host cannot join the server within the startup timeout on any of its attempts
 - **THEN** the runtime stops the whole stack and reports which bot failed, and no agent starts playing
 
 ### Requirement: Pinned external game layer

@@ -84,15 +84,7 @@ Ladder steps, deaths and the dragon kill SHALL be determined from verifiable ser
 - **THEN** the run is marked as having beaten the game
 
 ### Requirement: Run summary
-At the end of every run, including runs that are interrupted or time-boxed, the system SHALL write a summary with:
-- duration and end reason, exactly one of `time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`
-- highest ladder step and time to each step
-- deaths by cause and by player
-- failed tool calls by error
-- refused actions (missing or over-long rationale, out-of-role, commands, chat limits)
-- admin whispers per player
-- filtered chat and whispers by sender
-- whether SIM was enabled
+At the end of every run (including interrupted or time-boxed runs), the system SHALL write a summary reporting: duration; end reason (`time_box`, `dragon_killed`, `interrupted` or `llm_unavailable`); highest ladder step and time to each step; deaths by cause and player; failed tool calls by error; refused actions (missing/over-long rationale, out-of-role, commands, chat limits); admin whispers per player; filtered chat/whispers by sender; and whether SIM was enabled.
 
 #### Scenario: Filtered messages are counted
 - **WHEN** a human spectator sent three chat messages during a run

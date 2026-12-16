@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent
+from google.adk.tools import FunctionTool
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
 from mcp.client import streamable_http
 
@@ -14,13 +15,19 @@ from mcteam.context import DeathTracker, make_bounded_prompt_callback
 from mcteam.fakes import FakeLlm, make_fake_toolset
 from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
+from mcteam.notes import TeamNotes
 from mcteam.player import (
+    DEFAULT_MAX_WAIT_TIMEOUT_MS,
+    DEFAULT_WAIT_TIMEOUT_MS,
     ORCHESTRATOR_RATIONALE,
     AsyncActionWrapper,
     PlayerLoop,
     create_player_agent,
+    extract_tool_error,
+    extract_tool_error_code,
     filter_events,
     make_mcp_toolset,
+    project_tool_response,
 )
 from mcteam.roles import Role
 
@@ -681,14 +688,14 @@ def test_player_tool_exception_still_logs_linked_tool_result(tmp_path: Path):
 
 
 def test_extract_tool_error_prefers_inner_code_over_mcp_is_error():
-    from mcteam.player import _extract_tool_error
+    from mcteam.player import extract_tool_error
 
     mcp_err = {
         "isError": True,
         "structuredContent": {"ok": False, "code": "BOT_STUCK", "error": "cannot pathfind"},
     }
-    assert _extract_tool_error(mcp_err) == "BOT_STUCK"
-    assert _extract_tool_error({"isError": True}) == "tool_error"
+    assert extract_tool_error(mcp_err) == "BOT_STUCK"
+    assert extract_tool_error({"isError": True}) == "tool_error"
 
 
 def test_async_action_wrapper_clears_pending_on_settled_envelope_with_result():
@@ -712,3 +719,419 @@ def test_async_action_wrapper_ignores_retrieval_text_without_code():
         {"state": "settled", "output": {"text": "avoid RESULT_NOT_RETRIEVED loops"}},
     )
     assert out is None
+
+
+def test_async_action_wrapper_defaults_30s_60s_and_injects_json_response_format():
+    assert DEFAULT_WAIT_TIMEOUT_MS == 30_000
+    assert DEFAULT_MAX_WAIT_TIMEOUT_MS == 60_000
+    wrapper = AsyncActionWrapper()
+
+    # Non-FunctionTool MCP tool: defaults to 30s wait_timeout_ms, clamps >60s, and forces response_format="json".
+    fg_args: dict[str, Any] = {"block": "oak_log", "rationale": "Chop", "response_format": "markdown"}
+    wrapper.before_tool_callback(SimpleNamespace(name="collect_block"), fg_args, None)
+    assert fg_args["wait_timeout_ms"] == 30_000
+    assert fg_args["response_format"] == "json"
+
+    high_args: dict[str, Any] = {"block": "stone", "rationale": "Mine", "wait_timeout_ms": 120_000}
+    wrapper.before_tool_callback(SimpleNamespace(name="collect_block"), high_args, None)
+    assert high_args["wait_timeout_ms"] == 60_000
+    assert high_args["response_format"] == "json"
+
+    # Info MCP tool also gets response_format="json".
+    info_args: dict[str, Any] = {"rationale": "Check blocks"}
+    wrapper.before_tool_callback(SimpleNamespace(name="view_blocks"), info_args, None)
+    assert info_args["response_format"] == "json"
+    assert "submission_id" not in info_args
+
+    # NOTE_TOOLS never get response_format injected.
+    for note_name in ("team_note_save", "team_note_read"):
+        note_args: dict[str, Any] = {"rationale": "Notes"}
+        wrapper.before_tool_callback(SimpleNamespace(name=note_name), note_args, None)
+        assert "response_format" not in note_args
+
+    # Python FunctionTool signature inspection: inject only if response_format or **kwargs accepted.
+    def custom_no_fmt(block: str = "", rationale: str = "") -> dict[str, Any]:
+        return {}
+
+    def custom_with_fmt(block: str = "", rationale: str = "", response_format: str = "json") -> dict[str, Any]:
+        return {}
+
+    def custom_with_kwargs(rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    a1: dict[str, Any] = {"block": "dirt", "rationale": "Dig"}
+    wrapper.before_tool_callback(FunctionTool(custom_no_fmt), a1, None)
+    assert "response_format" not in a1
+
+    a2: dict[str, Any] = {"block": "dirt", "rationale": "Dig"}
+    wrapper.before_tool_callback(FunctionTool(custom_with_fmt), a2, None)
+    assert a2["response_format"] == "json"
+
+    a3: dict[str, Any] = {"rationale": "Dig"}
+    wrapper.before_tool_callback(FunctionTool(custom_with_kwargs), a3, None)
+    assert a3["response_format"] == "json"
+
+
+def test_extract_tool_error_and_error_code_across_json_and_markdown_payloads():
+    # JSON nested output.result.error with bracketed code
+    nested_json = {
+        "isError": True,
+        "structuredContent": {
+            "response": {
+                "format": "json",
+                "data": {
+                    "state": "settled",
+                    "actionId": "act-1",
+                    "output": {
+                        "action": "collect_block",
+                        "result": {
+                            "status": "failed",
+                            "error": "[NO_REACHABLE_MATCHING_TARGETS] Every loaded stone block was unreachable",
+                        },
+                    },
+                },
+            }
+        },
+    }
+    assert extract_tool_error_code(nested_json) == "NO_REACHABLE_MATCHING_TARGETS"
+    assert extract_tool_error(nested_json) == "NO_REACHABLE_MATCHING_TARGETS"
+
+    # Markdown / text fallback patterns
+    cases = [
+        ({"isError": True, "content": [{"type": "text", "text": "**Observed stop:** [HUNT_APPROACH_STOPPED] lost target"}]}, "HUNT_APPROACH_STOPPED"),
+        ({"isError": True, "content": [{"type": "text", "text": "Refused (ACTION_BUSY): body owner hostile_reflex"}]}, "ACTION_BUSY"),
+        ({"isError": True, "content": [{"type": "text", "text": r"**Refused (ACTION\_BUSY):** No new action started"}]}, "ACTION_BUSY"),
+        ({"isError": True, "content": [{"type": "text", "text": "No stable stance was observed; stance=airborne"}]}, "STANCE_AIRBORNE"),
+        ({"isError": True, "content": [{"type": "text", "text": "Final Pathfinder node is 1.41 blocks from the target"}]}, "NAVIGATION_RANGE_SHORT"),
+        ({"isError": True, "content": [{"type": "text", "text": "MCP error -32602: Input validation error"}]}, "INVALID_ARGUMENTS"),
+        ({"result": {"error": "No stable stance; stance=airborne"}}, "STANCE_AIRBORNE"),
+        ({"output": {"error": "[NO_REACHABLE_MATCHING_TARGETS] none"}}, "NO_REACHABLE_MATCHING_TARGETS"),
+        ({"state": "refused", "code": "ACTION_BUSY", "error": "busy"}, "ACTION_BUSY"),
+    ]
+    for payload, expected in cases:
+        assert extract_tool_error_code(payload) == expected
+        assert extract_tool_error(payload) == expected
+
+    # Plain error message without structured code
+    assert extract_tool_error_code({"output": {"error": "furnace has no fuel"}}) is None
+    assert extract_tool_error({"output": {"error": "furnace has no fuel"}}) == "furnace has no fuel"
+
+    # Generic isError and non-error responses preserve legacy behavior
+    assert extract_tool_error_code({"isError": True}) is None
+    assert extract_tool_error({"isError": True}) == "tool_error"
+    assert extract_tool_error_code({"state": "settled", "output": {"text": "avoid RESULT_NOT_RETRIEVED loops"}}) is None
+    assert extract_tool_error({"state": "settled", "output": {"text": "avoid RESULT_NOT_RETRIEVED loops"}}) is None
+
+
+def test_project_tool_response_strips_bloat_keeps_end_fight_in_end_and_logs_full_result(tmp_path: Path):
+    overworld_envelope = {
+        "content": [{"type": "text", "text": "Duplicate huge markdown " + ("x" * 2000)}],
+        "isError": False,
+        "structuredContent": {
+            "notifications": {"unreadCount": 0},
+            "response": {
+                "format": "json",
+                "data": {
+                    "state": "settled",
+                    "actionId": "act-10",
+                    "survival": {"summary": "ok", "policy": {"defaults": {"big": "blob"}}},
+                    "progress": {
+                        "actionId": "act-10",
+                        "request": {"block": "oak_log", "rationale": "echo"},
+                        "elapsedMs": 1200,
+                    },
+                    "output": {
+                        "action": "view_status",
+                        "survivalPolicy": {"revision": "rev-1", "defaults": {}},
+                        "result": {
+                            "situation": {
+                                "dimension": "overworld",
+                                "endFight": {"dragons": [], "crystals": [], "clouds": []},
+                                "vitals": {"health": 20, "food": 20},
+                            }
+                        },
+                    },
+                },
+            },
+        },
+    }
+    projected = project_tool_response(overworld_envelope)
+    assert projected is not None
+    assert "content" not in projected
+    assert "survivalPolicy" not in projected
+    assert "survival" not in projected
+    assert "request" not in projected["progress"]
+    assert "survivalPolicy" not in projected["output"]
+    assert "endFight" not in projected["output"]["result"]["situation"]
+    assert projected["state"] == "settled"
+    assert projected["actionId"] == "act-10"
+    assert projected["output"]["result"]["situation"]["vitals"] == {"health": 20, "food": 20}
+    # Original envelope was not mutated
+    assert "survivalPolicy" in overworld_envelope["structuredContent"]["response"]["data"]["output"]
+
+    # In the_end, endFight is preserved!
+    end_envelope = {
+        "structuredContent": {
+            "response": {
+                "format": "json",
+                "data": {
+                    "action": "view_status",
+                    "survivalPolicy": {"revision": "rev-1"},
+                    "result": {
+                        "situation": {
+                            "dimension": "the_end",
+                            "endFight": {"dragons": [{"id": 1}], "crystals": [{"id": 2}]},
+                        }
+                    },
+                },
+            }
+        }
+    }
+    end_proj = project_tool_response(end_envelope)
+    assert end_proj is not None
+    assert "survivalPolicy" not in end_proj
+    assert end_proj["result"]["situation"]["endFight"] == {"dragons": [{"id": 1}], "crystals": [{"id": 2}]}
+
+    # Huge markdown content (>1500 chars) without structuredContent is truncated and preserves code.
+    huge_md = {
+        "isError": True,
+        "content": [{"type": "text", "text": "**Observed stop:** [NO_REACHABLE_MATCHING_TARGETS] " + ("y" * 2000)}],
+    }
+    md_proj = project_tool_response(huge_md)
+    assert md_proj is not None
+    assert len(md_proj["text"]) <= 1500
+    assert md_proj["isError"] is True
+    assert md_proj["code"] == "NO_REACHABLE_MATCHING_TARGETS"
+
+    # Small plain dict returns None (untouched).
+    assert project_tool_response({"state": "settled", "actionId": "a1"}) is None
+
+    # End-to-end through create_player_agent: run.jsonl keeps full raw envelope + rich error code,
+    # while the LLM sees the compact projected response.
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    raw_err_envelope = {
+        "isError": True,
+        "content": [{"type": "text", "text": "[NO_REACHABLE_MATCHING_TARGETS] none reachable"}],
+        "structuredContent": {
+            "response": {
+                "format": "json",
+                "data": {
+                    "state": "settled",
+                    "actionId": "act-err",
+                    "survivalPolicy": {"revision": "keep-in-log"},
+                    "output": {
+                        "action": "collect_block",
+                        "result": {
+                            "status": "failed",
+                            "error": "[NO_REACHABLE_MATCHING_TARGETS] none reachable",
+                        },
+                    },
+                },
+            }
+        },
+    }
+
+    def collect_block(block: str = "", rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return raw_err_envelope
+
+    seen_llm_tool_responses: list[Any] = []
+
+    class _InspectLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.function_response is not None:
+                        seen_llm_tool_responses.append(p.function_response.response)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _InspectLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "stone", "rationale": "Mine stone"}),
+            FakeLlm.text_response("Cannot reach stone."),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=[collect_block], guards=guards, logger=logger)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    loop = PlayerLoop(role=role, agent=agent, read_recent_events=read_events, view_status=read_status, logger=logger)
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    # LLM saw compact projected dict (no survivalPolicy, no duplicate content)
+    assert len(seen_llm_tool_responses) == 1
+    llm_resp = seen_llm_tool_responses[0]
+    assert "survivalPolicy" not in llm_resp
+    assert "content" not in llm_resp
+    assert llm_resp["code"] == "NO_REACHABLE_MATCHING_TARGETS"
+
+    # run.jsonl recorded full raw envelope + extracted error code
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    tr = next(r for r in records if r["type"] == "tool_result")
+    assert tr["error"] == "NO_REACHABLE_MATCHING_TARGETS"
+    assert tr["result"]["structuredContent"]["response"]["data"]["survivalPolicy"] == {"revision": "keep-in-log"}
+
+
+def test_player_loop_self_manages_bounded_prompt_and_status_snapshot(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+    notes = TeamNotes()
+    notes.save("WillSmith", "Furnace at spawn")
+    seen_texts: list[str] = []
+
+    class _CapturingLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.text:
+                        seen_texts.append(p.text)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _CapturingLlm(responses=[FakeLlm.text_response("ok")])
+    # No before_model_callback passed to create_player_agent and no ploop_ref closure hack!
+    agent = create_player_agent(role, model=llm, tools=make_fake_toolset(role), guards=guards, logger=logger)
+    assert agent.before_model_callback is None
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return _mcp_result("read_recent_events", {"events": [_msg_event("chat", "WillSmith", "Smelting iron")]})
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return _mcp_result(
+            "view_status",
+            {
+                "situation": {
+                    "dimension": "overworld",
+                    "vitals": {"health": 18, "food": 16},
+                    "position": {"x": 5, "y": 65, "z": -2, "onGround": False, "inWater": False},
+                    "clock": {"phase": "day"},
+                }
+            },
+        )
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        logger=logger,
+        notes_fn=lambda: notes.read(10),
+    )
+    assert agent.before_model_callback is not None
+
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    assert loop.latest_status_snapshot["available"] is True
+    assert loop.latest_status_snapshot["on_ground"] is False
+    assert loop.latest_status_snapshot["dimension"] == "overworld"
+    joined = "\n".join(seen_texts)
+    assert "health=18 food=16 dim=overworld pos=(5,65,-2)" in joined
+    assert "stance=airborne" in joined
+    assert "phase=day" in joined
+    assert "WillSmith: Furnace at spawn" in joined
+    assert "<WillSmith (Miner-Smith)> Smelting iron" in joined
+
+
+def test_extract_tool_error_matches_summary_priority_and_ignores_partial_non_errors(tmp_path: Path):
+    # Observed stop / Runtime failure take priority over earlier Interruptions codes (shared with summary.py).
+    md_with_interruption = {
+        "isError": True,
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    "### Interruptions\n"
+                    "- [HOSTILE_CONTACT] zombie nearby\n\n"
+                    "**Observed stop:** [NO_REACHABLE_MATCHING_TARGETS] Every loaded stone block was unreachable\n"
+                ),
+            }
+        ],
+    }
+    assert extract_tool_error_code(md_with_interruption) == "NO_REACHABLE_MATCHING_TARGETS"
+    assert extract_tool_error(md_with_interruption) == "NO_REACHABLE_MATCHING_TARGETS"
+
+    # Partial result with isError=False (mine-ai-mcp mcp.ts:140) is NOT flagged as an error,
+    # while its error detail stays preserved in the projected payload for the model.
+    partial_envelope = {
+        "isError": False,
+        "structuredContent": {
+            "response": {
+                "format": "json",
+                "data": {
+                    "state": "settled",
+                    "actionId": "act-partial",
+                    "survivalPolicy": {"revision": "drop-me"},
+                    "output": {
+                        "action": "collect_mob_drop",
+                        "result": {
+                            "status": "partial",
+                            "gained": 1,
+                            "error": "[HUNT_APPROACH_STOPPED] Target retreated after 1 drop",
+                        },
+                    },
+                },
+            }
+        },
+    }
+    assert extract_tool_error_code(partial_envelope) is None
+    assert extract_tool_error(partial_envelope) is None
+
+    projected = project_tool_response(partial_envelope)
+    assert projected is not None
+    assert projected["output"]["result"]["status"] == "partial"
+    assert projected["output"]["result"]["error"] == "[HUNT_APPROACH_STOPPED] Target retreated after 1 drop"
+    assert extract_tool_error_code(projected) is None
+    assert extract_tool_error(projected) is None
+
+    # End-to-end via create_player_agent: run.jsonl records no error on partial success,
+    # while the LLM still sees the partial error detail in the projected tool response.
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+
+    def collect_block(block: str = "", rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return partial_envelope
+
+    seen_responses: list[Any] = []
+
+    class _InspectLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.function_response is not None:
+                        seen_responses.append(p.function_response.response)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _InspectLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "oak_log", "rationale": "Chop oak"}),
+            FakeLlm.text_response("Partial progress noted."),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=[collect_block], guards=guards, logger=logger)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    loop = PlayerLoop(role=role, agent=agent, read_recent_events=read_events, view_status=read_status, logger=logger)
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    assert len(seen_responses) == 1
+    assert seen_responses[0]["output"]["result"]["error"] == "[HUNT_APPROACH_STOPPED] Target retreated after 1 drop"
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    tr = next(r for r in records if r["type"] == "tool_result")
+    assert "error" not in tr

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import socket
 from pathlib import Path
@@ -16,6 +17,8 @@ from mcteam.admin import (
     IntentClassificationBatch,
     build_admin_instructions,
     make_admin_tools,
+    parse_admin_batch,
+    summarize_player_status,
 )
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS
@@ -403,3 +406,290 @@ def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
 def test_whisper_refuses_empty_text() -> None:
     _, _, whisper = make_admin_tools({}, ServerLogWatcher(Path("none.log")), lambda cmd: cmd)
     assert whisper("Fireboy", "   ")["reason"] == "empty"
+
+
+def _make_bloated_view_status() -> dict:
+    """Build a realistic ~10 KB mine-ai-mcp view_status payload with bulky blobs."""
+    return {
+        "situation": {
+            "botId": "Gunther",
+            "observedAt": "2026-12-16T19:20:30.975Z",
+            "dimension": "overworld",
+            "gameMode": "survival",
+            "lastDeath": None,
+            "vitals": {"health": 18, "food": 16, "saturation": 5, "airSupplyTicks": None, "burning": None},
+            "position": {
+                "x": -37.5,
+                "y": 68.0,
+                "z": 7.25,
+                "chunkX": -3,
+                "chunkZ": 0,
+                "headingDegrees": 128.7,
+                "onGround": False,
+                "inWater": False,
+                "inLava": False,
+            },
+            "activity": {"owner": "takeover", "activeAction": {"action": "hostile_reflex", "startedAt": "t"}},
+            "inventory": {
+                "usedSlots": 12,
+                "freeSlots": 24,
+                "stacks": [
+                    {"slot": 36, "name": "dirt", "count": 20, "held": True},
+                    {"slot": 37, "name": "dirt", "count": 15, "held": False},
+                    {"slot": 38, "name": "oak_log", "count": 12},
+                    {"slot": 39, "name": "cobblestone", "count": 64},
+                    {"slot": 40, "name": "bread", "count": 8},
+                    {"slot": 41, "name": "coal", "count": 7},
+                    {"slot": 42, "name": "iron_ore", "count": 6},
+                    {"slot": 43, "name": "stick", "count": 5},
+                    {"slot": 44, "name": "torch", "count": 4},
+                    {"slot": 10, "name": "wheat_seeds", "count": 3},
+                    {"slot": 11, "name": "gravel", "count": 2},
+                ],
+            },
+            "endFight": {"dragons": [{"id": i, "hp": 200, "phase": "circling"} for i in range(20)], "crystals": []},
+            "nearby": {
+                "players": [{"name": "Fireboy", "distance": 12.4, "pos": [1, 64, 2]}],
+                "hostiles": [{"id": i, "kind": "zombie", "distance": 20 + i} for i in range(40)],
+                "mobs": [{"id": i, "kind": "sheep", "distance": 15 + i} for i in range(40)],
+                "droppedItems": [{"id": i, "item": "dirt", "count": 1} for i in range(30)],
+            },
+            "tools": {"tools": [{"class": f"tool_{i}", "tier": "none", "durabilityLeft": None} for i in range(20)]},
+            "mobility": {
+                "maximumDrop": 3,
+                "waterBuckets": 0,
+                "bucketDrop": {"available": False, "blockedBy": ["no_water_bucket"]},
+                "fallSave": {"available": False, "blockedBy": ["no_water_bucket"]},
+                "scaffold": {"available": False, "blockedBy": ["no_scaffold_block"]},
+            },
+            "survivalPolicy": {"rules": [f"rule_{i}: avoid hazards and preserve health" for i in range(40)]},
+        }
+    }
+
+
+def test_summarize_player_status_shrinks_raw_view_status_over_10x_and_keeps_core_fields() -> None:
+    raw = _make_bloated_view_status()
+    entry = {"player": "Gunther", "available": True, "status": raw, "age_s": 4.26}
+
+    summary = summarize_player_status(entry)
+
+    raw_bytes = len(json.dumps(entry))
+    summary_bytes = len(json.dumps(summary))
+    assert raw_bytes > 5000
+    assert raw_bytes / summary_bytes >= 10.0
+
+    assert summary["available"] is True
+    assert summary["age_s"] == 4.3
+    assert summary["health"] == 18
+    assert summary["food"] == 16
+    assert summary["dimension"] == "overworld"
+    assert summary["pos"] == [-37.5, 68, 7.2]
+    assert summary["on_ground"] is False
+    assert summary["activity"] == "takeover:hostile_reflex"
+    assert len(summary["inventory"]) == 8
+    assert summary["inventory"][:3] == ["cobblestone x 64", "dirt x 35", "oak_log x 12"]
+    for dropped_key in ("endFight", "nearby", "tools", "mobility", "survivalPolicy"):
+        assert dropped_key not in summary
+
+
+def test_summarize_player_status_handles_simple_dicts_unavailable_and_falsy_values() -> None:
+    assert summarize_player_status({"player": "Gunther", "available": False, "status": None, "age_s": None}) == {
+        "available": False,
+        "age_s": None,
+    }
+    simple = summarize_player_status({"health": 20})
+    assert simple["available"] is True
+    assert simple["health"] == 20
+    assert simple["inventory"] == []
+
+    # Flat dict carrying `available: True` without a `status` wrapper stays available.
+    flat_available = summarize_player_status({"available": True, "health": 20, "food": 18, "age_s": 2.4})
+    assert flat_available["available"] is True
+    assert flat_available["health"] == 20
+    assert flat_available["food"] == 18
+    assert flat_available["age_s"] == 2.4
+
+    # Explicit `available: False` without a `status` wrapper still marks unavailable.
+    assert summarize_player_status({"available": False, "health": 20}) == {
+        "available": False,
+        "age_s": None,
+    }
+
+    # Falsy zero health/food and onGround=False must not be coerced to None.
+    edge = summarize_player_status(
+        {
+            "available": True,
+            "age_s": 0.0,
+            "status": {
+                "situation": {
+                    "vitals": {"health": 0, "food": 0},
+                    "position": {"x": 0, "y": 64, "z": 0, "onGround": False},
+                    "dimension": "the_nether",
+                    "activity": {"owner": "idle", "activeAction": None},
+                }
+            },
+        }
+    )
+    assert edge["health"] == 0
+    assert edge["food"] == 0
+    assert edge["age_s"] == 0.0
+    assert edge["on_ground"] is False
+    assert edge["pos"] == [0, 64, 0]
+    assert edge["activity"] == "idle"
+
+
+def test_admin_supervisor_passes_compact_statuses_to_classifier_sync_and_async(tmp_path: Path) -> None:
+    seen_statuses: list[dict] = []
+
+    def capture_classifier(intents, chat_lines, statuses):
+        seen_statuses.append(statuses)
+        return [{"player": item["player"], "label": "in_role"} for item in intents]
+
+    supervisor = AdminSupervisor(
+        status_cache={"Gunther": {"status": _make_bloated_view_status(), "updated_at": 6.0}},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=lambda cmd: "",
+        classifier=capture_classifier,
+        clock=lambda: 10.0,
+    )
+    # read_player_status itself keeps returning the unchanged {player, available, status, age_s} shape.
+    raw_entry = supervisor.read_player_status("Gunther")
+    assert set(raw_entry) == {"player", "available", "status", "age_s"}
+    assert "situation" in raw_entry["status"]
+
+    intent = [{"player": "Gunther", "rationale": "chop oak logs"}]
+    supervisor.review_once(intent)
+    asyncio.run(supervisor.review_once_async(intent))
+
+    assert len(seen_statuses) == 2
+    for statuses in seen_statuses:
+        gunther = statuses["Gunther"]
+        assert gunther["available"] is True
+        assert gunther["health"] == 18
+        assert gunther["age_s"] == 4.0
+        assert gunther["pos"] == [-37.5, 68, 7.2]
+        assert "endFight" not in json.dumps(gunther)
+        assert "nearby" not in json.dumps(gunther)
+        assert statuses["Fireboy"] == {"available": False, "age_s": None}
+
+
+def test_parse_admin_batch_handles_fences_prose_and_bare_lists() -> None:
+    fenced = 'Sure, here is the JSON:\n```json\n{"labels": [{"player": "Gunther", "label": "in_role"}]}\n```\nDone.'
+    b1 = parse_admin_batch(fenced)
+    assert len(b1.labels) == 1
+    assert b1.labels[0].player == "Gunther"
+    assert b1.labels[0].label == "in_role"
+
+    prose = (
+        'Thinking: Gunther had inv=[] and pos=[0, 64, 0]. '
+        'Output: {"labels": [{"player": "Fireboy", "label": "off_role", "team_request": null}]} Hope this helps!'
+    )
+    b2 = parse_admin_batch(prose)
+    assert len(b2.labels) == 1
+    assert b2.labels[0].player == "Fireboy"
+    assert b2.labels[0].label == "off_role"
+    assert b2.labels[0].team_request is False
+
+    bare_list = '[{"player": "WillSmith", "label": "detour", "team_request": true}]'
+    b3 = parse_admin_batch(bare_list)
+    assert len(b3.labels) == 1
+    assert b3.labels[0].player == "WillSmith"
+    assert b3.labels[0].team_request is True
+
+    prose_list = 'Labels: [{"player": "Vihreakuula", "label": "in_role"}] (1 item)'
+    b4 = parse_admin_batch(prose_list)
+    assert len(b4.labels) == 1
+    assert b4.labels[0].player == "Vihreakuula"
+
+    assert parse_admin_batch("[]").labels == []
+    assert parse_admin_batch('{"labels": []}').labels == []
+
+
+def test_parse_admin_batch_failure_logs_sanitized_preview_and_recovery(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_path = tmp_path / "run.jsonl"
+    secret = "lehmus-super-secret-xyz"
+    logger = RunLogger(log_path, secrets=[secret])
+    raw_bad = (
+        f"I cannot classify this right now.\n"
+        f"Authorization: Bearer tok_live_987654\n"
+        f"api_key=inline_secret_val leaked={secret} " + ("z" * 300)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="mcteam.admin"):
+        batch = parse_admin_batch(raw_bad, logger=logger)
+    logger.close()
+
+    assert batch.labels == []
+    assert len(caplog.records) == 1
+    warn_msg = caplog.records[0].getMessage()
+    assert secret not in warn_msg
+    assert "tok_live_987654" not in warn_msg
+    assert "inline_secret_val" not in warn_msg
+
+    recoveries = [r for r in _read_jsonl(log_path) if r["type"] == "recovery"]
+    assert len(recoveries) == 1
+    rec = recoveries[0]
+    assert rec["agent"] == "Admin"
+    assert rec["reason"] == "admin_batch_dropped"
+    assert rec["raw_len"] == len(raw_bad)
+    assert len(rec["preview"]) <= 200
+    assert "\n" not in rec["preview"]
+    assert secret not in rec["preview"]
+    assert "tok_live_987654" not in rec["preview"]
+    assert "inline_secret_val" not in rec["preview"]
+
+
+def test_parse_admin_batch_redacts_json_quoted_secrets_even_without_logger_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_path = tmp_path / "run.jsonl"
+    logger = RunLogger(log_path)
+    raw_bad = (
+        'sorry {"api_key": "sk-secret-999", "rcon_password": "pw-hidden-1", '
+        '"access_token": "tok-hidden-2", "total_tokens": 155} failed'
+    )
+
+    with caplog.at_level(logging.WARNING, logger="mcteam.admin"):
+        batch = parse_admin_batch(raw_bad, logger=logger)
+    logger.close()
+
+    assert batch.labels == []
+    assert len(caplog.records) == 1
+    warn_msg = caplog.records[0].getMessage()
+    for leaked in ("sk-secret-999", "pw-hidden-1", "tok-hidden-2"):
+        assert leaked not in warn_msg
+    assert "155" in warn_msg
+
+    (rec,) = [r for r in _read_jsonl(log_path) if r["type"] == "recovery"]
+    assert rec["reason"] == "admin_batch_dropped"
+    for leaked in ("sk-secret-999", "pw-hidden-1", "tok-hidden-2"):
+        assert leaked not in rec["preview"]
+    assert "155" in rec["preview"]
+
+
+def test_parse_admin_batch_drops_prose_with_echoed_empty_list(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_path = tmp_path / "run.jsonl"
+    logger = RunLogger(log_path)
+    raw_bad = 'Sorry I cannot label Gunther because {"inventory": []} inv=[] right now.'
+
+    with caplog.at_level(logging.WARNING, logger="mcteam.admin"):
+        batch = parse_admin_batch(raw_bad, logger=logger)
+    logger.close()
+
+    assert batch.labels == []
+    assert len(caplog.records) == 1
+    recoveries = [r for r in _read_jsonl(log_path) if r["type"] == "recovery"]
+    assert len(recoveries) == 1
+    assert recoveries[0]["agent"] == "Admin"
+    assert recoveries[0]["reason"] == "admin_batch_dropped"
+    assert recoveries[0]["raw_len"] == len(raw_bad)
+
+
+def test_admin_instructions_require_strict_json_without_prose() -> None:
+    text = build_admin_instructions()
+    assert "JSON" in text
+    assert "no" in text.lower() and "prose" in text.lower()
