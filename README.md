@@ -61,11 +61,20 @@ The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.
 
 ## Usage
 
-Running a full team session is currently under development (planned command):
+A real run needs the setup above and the University network or VPN:
 
 ```bash
-uv run python -m mcteam run [--minutes 30] [--sim on|off] [--dry-run]
+uv run python -m mcteam run                          # 30-minute time box, SIM on
+uv run python -m mcteam run --minutes 60 --sim off   # longer baseline run without SIM
 ```
+
+A run ends when the time box runs out, the dragon dies, you press Ctrl-C, or the model stays unreachable. To follow it from a second terminal (the latest run by default):
+
+```bash
+uv run python -m mcteam watch [runs/<timestamp>/run.jsonl] [--no-color]
+```
+
+The log records are described in [docs/run-log.md](docs/run-log.md).
 
 ## Development
 
