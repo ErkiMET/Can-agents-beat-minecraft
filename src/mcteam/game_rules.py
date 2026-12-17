@@ -29,6 +29,8 @@ _NOT_FROM_TEXT = frozenset({
     "stick", "stone", "clay", "granite", "diorite", "andesite", "target", "lead", "map", "book", "light",
     "ladder", "respawn_anchor", "clock", "chain",
 })
+# Mined items that no recipe, smelting result or mob drop lists. Bare "iron" and "gold" are left out as too common.
+_ORE_DROPS = frozenset({"diamond", "raw_iron", "raw_gold", "raw_copper"})
 _ALIASES = {"bed": "white_bed", "eye of ender": "ender_eye", "eyes of ender": "ender_eye"}
 
 
@@ -38,7 +40,8 @@ def jar_path(root: Path) -> Path:
 
 
 def _short(name: Any) -> str:
-    return str(name).strip().lower().removeprefix("minecraft:")
+    """Registry name as mine-ai-mcp reads it: "Ender Pearl" is ender_pearl."""
+    return re.sub(r"[ -]+", "_", str(name).strip().lower().removeprefix("minecraft:"))
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,10 @@ class GameRules:
     ) -> str | None:
         """Say what a failed craft takes and what is short. None when the rules can't explain the failure."""
         wanted = [(_short(name), max(1, count)) for name, count in items]
+        # Ingots have a crafting recipe too, but it takes nuggets, which a player with raw ore doesn't have.
+        ingots = dict.fromkeys(name for name, _ in wanted if self.smelting.get(name, "").startswith("raw_"))
+        if ingots:
+            return f"Not crafted. {'; '.join(f'{name}: smelt {self.smelting[name]}' for name in ingots)}. Use smelt_item."
         if carried is None or not wanted or any(name not in self.recipes for name, _ in wanted):
             return None
         have = Counter(carried)
@@ -256,7 +263,7 @@ class RuleHints:
         self.rules = rules
         self._clock = clock
         self._shown: dict[str, float] = {}
-        known = {*rules.recipes, *rules.smelting, *rules.tiers, *(i for items in rules.drops.values() for i in items)}
+        known = {*rules.recipes, *rules.smelting, *rules.tiers, *_ORE_DROPS}.union(*rules.drops.values())
         self._names = {n.replace("_", " "): n for n in known - rules.planks - _NOT_FROM_TEXT} | _ALIASES
         words = "|".join(sorted(map(re.escape, self._names), key=len, reverse=True))
         self._pattern = re.compile(rf"\b({words})(?:e?s)?\b")
@@ -266,7 +273,8 @@ class RuleHints:
         if not self.rules or not isinstance(args, dict):
             return []
         named = [args.get(k) for k in ("item_name", "block_name", "drop_name")]
-        named += [i.get("item_name") for i in args.get("items") or [] if isinstance(i, dict)]
+        listed = args.get("items")
+        named += [i.get("item_name") for i in (listed if isinstance(listed, list) else []) if isinstance(i, dict)]
         text = str(args.get("rationale") or "").lower().replace("_", " ")
         items = [_short(n) for n in named if n and _short(n) not in {"stick", *self.rules.planks}]
         items += [self._names[m] for m in self._pattern.findall(text)]

@@ -12,10 +12,10 @@ import pytest
 
 from mcteam.context import carried_items
 from mcteam.fakes import FakeLlm
-from mcteam.game_rules import GameRules, RuleHints
+from mcteam.game_rules import GameRules, RuleHints, jar_path
 from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
-from mcteam.player import PlayerLoop, create_player_agent
+from mcteam.player import PlayerLoop, _requested_crafts, create_player_agent
 from mcteam.roles import Role
 
 
@@ -69,6 +69,7 @@ DATA: dict[str, Any] = {
     "recipe/iron_ingot_from_smelting_raw_iron": {
         "type": "minecraft:smelting", "ingredient": "minecraft:raw_iron", "result": {"id": "minecraft:iron_ingot"},
     },
+    "recipe/iron_ingot_from_nuggets": _shaped("iron_ingot", ["###", "###", "###"], {"#": "minecraft:iron_nugget"}),
     "loot_table/entities/spider": _loot("string", "spider_eye"),
     "loot_table/entities/sheep": _loot("mutton", nested="minecraft:entities/sheep/white"),
     "loot_table/entities/sheep/white": _loot("white_wool"),
@@ -163,6 +164,42 @@ def test_recipes_for_one_wood_do_not_accept_other_woods(rules: GameRules):
 def test_craft_error_unknown_item_or_inventory_keeps_original(rules: GameRules):
     assert rules.craft_error([("bed", 1)], {}) is None
     assert rules.craft_error([("shield", 1)], None) is None
+
+
+def test_craft_error_sends_ingots_to_smelting_not_nuggets(rules: GameRules):
+    text = rules.craft_error([("iron_ingot", 3)], {"raw_iron": 3})
+    assert text == "Not crafted. iron_ingot: smelt raw_iron. Use smelt_item."
+
+
+def test_hint_from_rationale_knows_diamonds_and_raw_ores(rules: GameRules):
+    for text, item in (("Mine down for diamonds", "diamond"), ("Collect raw iron to smelt", "raw_iron")):
+        assert RuleHints(rules).for_call({"rationale": text}) == [rules.line(item)]
+    assert RuleHints(rules).for_call({"rationale": "Bring iron to WillSmith"}) == []
+
+
+@pytest.mark.parametrize("items", [1, True, "shield", {"item_name": "shield"}, [1], [{"item_name": "shield", "count": "two"}]])
+def test_mistyped_items_do_not_crash(rules: GameRules, items: Any):
+    args = {"items": items, "rationale": "craft a furnace"}
+    assert rules.line("furnace") in RuleHints(rules).for_call(args)
+    assert all(count == 1 for _, count in _requested_crafts({"error": "x"}, args))
+
+
+@pytest.mark.skipif(not jar_path(Path(".")).exists(), reason="needs the server jar from prepare-world")
+def test_ingot_and_ore_rules_on_the_real_jar():
+    real = GameRules.load(jar_path(Path(".")))
+    for metal in ("iron", "gold"):
+        text = real.craft_error([(f"{metal}_ingot", 1)], {})
+        assert text == f"Not crafted. {metal}_ingot: smelt raw_{metal}. Use smelt_item."
+    dye = real.craft_error([("lime_dye", 1)], {})
+    assert dye is not None and "green_dye" in dye  # also smeltable, but not from an ore
+    for item in ("diamond", "raw_iron", "raw_gold", "raw_copper"):
+        assert RuleHints(real).for_call({"rationale": f"Mine {item}"}) == [real.line(item)]
+    assert real.refuse_drop("sheep", "ender pearl") is not None
+
+
+def test_refuse_drop_reads_names_like_the_game_host(rules: GameRules):
+    assert rules.refuse_drop("sheep", "Spider Eye") == rules.refuse_drop("sheep", "spider_eye") is not None
+    assert rules.refuse_drop("spider", "spider-eye") is None
 
 
 def test_refuse_drop_only_when_another_mob_is_the_source(rules: GameRules):

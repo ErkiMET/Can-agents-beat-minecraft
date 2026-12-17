@@ -174,6 +174,14 @@
   - show `inv=[empty]` when the player is known to carry nothing
 
   Verify with unit tests for the swap, for the Nether, an unknown dimension and exact coordinates, and for an empty and an unknown inventory. Then run 10 minutes with SIM off, check that the status line and any swap work live, and record whether a swap happened.
+- [x] 7.1h Fix the first five problems from the review of PR #76 (issue #75, design decision 17):
+  - a mistyped `items` or `count` argument no longer crashes the code after a tool call, so the `tool_result` is always logged
+  - a failed craft of an iron or gold ingot says to smelt the raw ore, not to collect nuggets
+  - intents that name diamonds or raw ores get their pickaxe rule
+  - each player's prompt holds one team roster, also after SIM moves a tool
+  - mob and drop names with spaces or hyphens are checked like the game host reads them
+
+  Verify with a unit test for each fix, and check the ingot and ore rules against the real server jar when it is present.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

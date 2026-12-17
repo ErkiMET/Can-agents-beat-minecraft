@@ -594,8 +594,9 @@ def make_bounded_prompt_callback(
     max_current_result_chars: int = 2400,
 ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
     """Create an ADK before_model_callback that keeps prompt context bounded and prefix-cache friendly."""
-    team = team_list()
-    sys_text = role.instructions if team in role.instructions else f"{role.instructions}\n{team}"
+    # load_roles already adds the roster, with any tools SIM moved; the default one is only for a role built without it.
+    has_roster = "Team (bot = role):" in role.instructions
+    sys_text = role.instructions if has_roster else f"{role.instructions}\n{team_list()}"
 
     def _before_model(callback_context: CallbackContext, llm_request: LlmRequest) -> LlmResponse | None:
         if llm_request.config is None:

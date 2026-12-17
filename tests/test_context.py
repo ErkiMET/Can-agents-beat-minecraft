@@ -25,7 +25,7 @@ from mcteam.context import (
 from mcteam.fakes import FakeLlm
 from mcteam.log import RunLogger
 from mcteam.notes import TeamNotes
-from mcteam.roles import END_GAME, Role
+from mcteam.roles import END_GAME, Role, load_roles
 
 
 def _gatherer() -> Role:
@@ -52,6 +52,19 @@ class _RecordingFakeLlm(FakeLlm):
 def test_turn_run_config_caps_llm_calls():
     assert isinstance(TURN_RUN_CONFIG, RunConfig)
     assert TURN_RUN_CONFIG.max_llm_calls == 6
+
+
+def test_prompt_holds_one_roster_after_sim_moves_a_tool(tmp_path: Path):
+    edit: dict[str, Any] = {"instructions": "", "add_tools": [], "remove_tools": []}
+    harness = {role: dict(edit) for role in ("Gatherer", "Miner-Smith", "Portal-Nether", "Pearls-Navigator")}
+    harness["Gatherer"]["add_tools"] = ["use_bucket"]
+    path = tmp_path / "harness.json"
+    path.write_text(json.dumps(harness))
+    role = load_roles(path)[0]
+    cb = make_bounded_prompt_callback(role, status_fn=lambda: None, notes_fn=list, chat_fn=list)
+    request = LlmRequest()
+    cb(cast(Any, SimpleNamespace(invocation_id="i")), request)
+    assert str(request.config.system_instruction).count("Team (bot = role):") == 1
 
 
 def test_bounded_prompt_300_turn_session_stays_within_budget_and_keeps_instructions_and_status():

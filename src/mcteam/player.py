@@ -330,7 +330,15 @@ def _requested_crafts(response: Any, args: Any) -> list[tuple[str, int]]:
         if isinstance(detail, dict) and isinstance(detail.get("items"), list):
             return [(str(i["item"]), int(i.get("requested") or i.get("count") or 1)) for i in detail["items"]]
     items = args.get("items") if isinstance(args, dict) else None
-    return [(str(i.get("item_name")), int(i.get("count") or 1)) for i in items or [] if isinstance(i, dict)]
+    crafts = []
+    for i in items if isinstance(items, list) else []:
+        if isinstance(i, dict):
+            try:
+                count = int(i.get("count") or 1)
+            except (TypeError, ValueError):
+                count = 1
+            crafts.append((str(i.get("item_name")), count))
+    return crafts
 
 
 def _is_result_not_retrieved_override(override: dict[str, Any] | None) -> bool:
