@@ -10,19 +10,19 @@ Secrets (API key, RCON password, Bearer tokens, `Authorization` headers, credent
 `player` is a bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`) and `role` its role (`Gatherer`, `Miner-Smith`, `Portal-Nether`, `Pearls-Navigator`).
 
 ### `run_start`
-First record. `model`, `temperature`, `minutes`, `sim_enabled`, `baseline`, `dry_run`, `mine_ai_mcp_commit`, `roles` (per role: `bot`, `port`, `tools`), `harness` (the harness the run started with), `sim` (SIM snapshot, null when SIM is off).
+First record. `model`, `temperature`, `minutes`, `sim_enabled`, `baseline`, `dry_run`, `mine_ai_mcp_commit`, `game_rules` (recipes read from the server jar; 0 means the rule lookup is empty and the run has no rule lines), `roles` (per role: `bot`, `port`, `tools`), `harness` (the harness the run started with), `sim` (SIM snapshot, null when SIM is off).
 
 ### `intent`
 The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`action` or `info`), `rationale`, `call_id`.
 
 ### `tool_call`
-`player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`.
+`player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`. `requested_block` is present when code swapped the block: the player asked for it, and `args` holds what ran (`stone` for `cobblestone`, design decision 17).
 
 ### `tool_result`
-`player`, `role`, `tool`, `call_id`, `result`, and `error` when the call failed. Team-note saves also log `tool_result` with `tool` `team_note_save` and `text`.
+`player`, `role`, `tool`, `call_id`, `result`, and `error` when the call failed. Team-note saves also log `tool_result` with `tool` `team_note_save` and `text`. `rules_shown` lists the game-rule lines added to what the model saw (design decision 17); `result` and `error` stay as the game layer returned them.
 
 ### `refusal`
-A call or message the code guards refused. `player`, `role`, `tool`, `reason`, `detail`. Admin whisper refusals use `agent` `Admin`, `tool` `whisper`, `player`, `reason`, `text`.
+A call or message the code guards refused. `player`, `role`, `tool`, `reason`, `detail`. Reasons `impossible_source` (the mob never drops the item) and `tool_tier` (no carried pickaxe can mine the block) come from the game rules. Admin whisper refusals use `agent` `Admin`, `tool` `whisper`, `player`, `reason`, `text`.
 
 ### `chat`
 Public game chat. `sender`, `text`, `filtered` (true when the sender filter dropped it), `role` of the sender when it is one of the bots. A message dropped by a player's sender filter has `player` (the receiving bot) and `direction` instead of `role`.

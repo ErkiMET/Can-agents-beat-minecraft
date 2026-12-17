@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from google.adk.models import LlmResponse
 from google.genai import types
 
+from mcteam.game_rules import GameRules
 from mcteam.log import RunLogger
 from mcteam.roles import Role
 
@@ -47,6 +48,8 @@ def make_player_guards(
     chat_window_s: float = 10.0,
     clock: Callable[[], float] = time.monotonic,
     on_intent: Callable[[dict[str, Any]], None] | None = None,
+    rules: GameRules | None = None,
+    carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
 ) -> PlayerGuards:
     """Build ADK callbacks and tool-call guards for a single role."""
     allowed = role.tools | NOTE_TOOLS
@@ -128,6 +131,15 @@ def make_player_guards(
 
         if tool_name not in INFO_TOOLS and first_action is not None:
             return _refuse(tool_name, "parallel_action", f"wait for the result of {first_action} first")
+
+        if rules is not None and tool_name == "collect_mob_drop":
+            why = rules.refuse_drop(parsed.get("mob_name"), parsed.get("drop_name"))
+            if why is not None:
+                return _refuse(tool_name, "impossible_source", why)
+        if rules is not None and tool_name == "collect_block":
+            why = rules.refuse_block(parsed.get("block_name"), carried_fn())
+            if why is not None:
+                return _refuse(tool_name, "tool_tier", why)
 
         if tool_name == "send_message":
             # mine-ai-mcp's send_message input is a strict object whose only field is `message`.

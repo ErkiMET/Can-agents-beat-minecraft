@@ -1041,6 +1041,57 @@ def test_player_loop_self_manages_bounded_prompt_and_status_snapshot(tmp_path: P
     assert "<WillSmith (Miner-Smith)> Smelting iron" in joined
 
 
+def test_player_loop_refreshes_status_before_every_model_call(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    fetches: list[int] = []
+    prompts: list[str] = []
+
+    class _CapturingLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            prompts.append("\n".join(p.text for c in llm_request.contents or [] for p in c.parts or [] if p.text))
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _CapturingLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "oak_log", "rationale": "Gather oak logs"}),
+            FakeLlm.text_response("ok"),
+            FakeLlm.text_response("ok"),
+        ]
+    )
+    agent = create_player_agent(
+        role, model=llm, tools=make_fake_toolset(role), guards=make_player_guards(role, logger), logger=logger
+    )
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return _mcp_result("read_recent_events", {"events": []})
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        fetches.append(len(fetches) + 1)
+        return _mcp_result("view_status", {"situation": {"vitals": {"health": fetches[-1], "food": 20}}})
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status,
+        logger=logger,
+        bind_bounded_prompt=True,
+    )
+
+    async def _run() -> None:
+        await loop.run_turn(1)
+        await loop.run_turn(2)
+
+    asyncio.run(_run())
+    logger.close()
+    # One fetch per model call: the first call of a turn reuses the turn's own fetch.
+    assert [f"health={n} " in prompt for n, prompt in enumerate(prompts, 1)] == [True, True, True]
+    assert fetches == [1, 2, 3]
+    assert loop.status_cache[role.bot]["status"]["situation"]["vitals"]["health"] == 3
+
+
 def test_extract_tool_error_matches_summary_priority_and_ignores_partial_non_errors(tmp_path: Path):
     # Observed stop / Runtime failure take priority over earlier Interruptions codes (shared with summary.py).
     md_with_interruption = {

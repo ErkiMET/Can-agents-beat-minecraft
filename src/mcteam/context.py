@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -98,6 +99,19 @@ def _unwrap_status_dict(raw_status: Any) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     return data["situation"] if isinstance(data.get("situation"), dict) else data
+
+
+def carried_items(raw_status: Any) -> Counter[str] | None:
+    """Count the items a status says the bot carries, or None when it holds no inventory."""
+    situation = _unwrap_status_dict(raw_status)
+    inventory = situation.get("inventory") if situation is not None else None
+    stacks = inventory.get("stacks") if isinstance(inventory, dict) else inventory
+    if not isinstance(stacks, list):
+        return None
+    carried: Counter[str] = Counter()
+    for stack in extract_status_snapshot(raw_status)["inventory"]:
+        carried[stack["name"].removeprefix("minecraft:")] += stack["count"]
+    return carried
 
 
 def _opt_bool(mapping: dict[str, Any], *keys: str) -> bool | None:
@@ -317,12 +331,16 @@ def format_status_line(status: Any, death: DeathNotice | None = None) -> str:
             raw_pos = situation.get("position") if "position" in situation else situation.get("pos")
             pos_str = str(raw_pos) if raw_pos is not None else "?"
 
-        inv_items = snap["inventory"][:16]
-        if inv_items:
-            inv_str = ", ".join(f"{item['name']}x{item['count']}" for item in inv_items)
+        totals: dict[str, int] = {}
+        for item in snap["inventory"]:
+            totals[item["name"]] = totals.get(item["name"], 0) + item["count"]
+        if totals:
+            inv_str = ", ".join(f"{name}x{count}" for name, count in totals.items())
         else:
             raw_inv = situation.get("inventory")
-            inv_str = raw_inv if isinstance(raw_inv, str) and raw_inv else ""
+            stacks = raw_inv.get("stacks") if isinstance(raw_inv, dict) else raw_inv
+            # Only a known empty inventory is called empty; an unknown one is left out.
+            inv_str = "empty" if stacks == [] else raw_inv if isinstance(raw_inv, str) else ""
 
         health = snap["health"] if snap["health"] is not None else "?"
         food = snap["food"] if snap["food"] is not None else "?"
@@ -476,6 +494,8 @@ def _hoist_bounded_fields(resp: dict[str, Any]) -> dict[str, Any]:
 
     for key in ("state", "wakeReason", "actionId", "action", "status", "code", "error", "ok", "isError"):
         _set_if_missing(key, resp.get(key))
+    if resp.get("rules"):
+        compact["rules"] = resp["rules"]
 
     output = resp.get("output")
     if isinstance(output, dict):
@@ -576,8 +596,9 @@ def make_bounded_prompt_callback(
     max_current_result_chars: int = 2400,
 ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
     """Create an ADK before_model_callback that keeps prompt context bounded and prefix-cache friendly."""
-    team = team_list()
-    sys_text = role.instructions if team in role.instructions else f"{role.instructions}\n{team}"
+    # load_roles already adds the roster, with any tools SIM moved; the default one is only for a role built without it.
+    has_roster = "Team (bot = role):" in role.instructions
+    sys_text = role.instructions if has_roster else f"{role.instructions}\n{team_list()}"
 
     def _before_model(callback_context: CallbackContext, llm_request: LlmRequest) -> LlmResponse | None:
         if llm_request.config is None:
@@ -623,8 +644,13 @@ def make_bounded_prompt_callback(
         header_content = types.Content(role="user", parts=[types.Part(text=header)])
         if kept_turns:
             trimmed_contents: list[types.Content] = []
-            for turn in kept_turns[:-1]:
+            for turn in kept_turns[:-2]:
                 trimmed_contents.extend(_shorten_turn_results(turn, max_result_chars))
+            for turn in kept_turns[-2:-1]:
+                # A turn stopped at the call cap ends on a tool result the model has not read yet.
+                unread = turn[-1:] if any(p.function_response is not None for p in turn[-1].parts or []) else []
+                trimmed_contents.extend(_shorten_turn_results(turn[: len(turn) - len(unread)], max_result_chars))
+                trimmed_contents.extend(_bound_current_turn_results(unread, max_current_result_chars))
             trimmed_contents.append(header_content)
             trimmed_contents.extend(_bound_current_turn_results(kept_turns[-1], max_current_result_chars))
         else:

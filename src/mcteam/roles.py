@@ -12,14 +12,14 @@ COMMON = frozenset({
     "view_status", "view_blocks", "view_frontier", "view_crafting_requirements", "wait_for_action",
     "cancel_foreground_action", "navigate", "explore_frontier", "pick_up_items", "drop_item", "eat_food",
     "equip", "use_container", "send_message", "craft_item", "sleep", "collect_block", "place_block",
-    "collect_mob_drop", "enter_nether_portal", "enter_end_portal",
+    "collect_mob_drop", "smelt_item", "enter_nether_portal", "enter_end_portal",
 })
 END_GAME = frozenset({"destroy_end_crystal", "shoot_dragon", "attack_dragon_perch", "prepare_dragon_perch"})
 PORTAL_ENTRY = frozenset({"enter_nether_portal", "enter_end_portal"})
 SPECIAL = {
     "Gatherer": frozenset(),
-    "Miner-Smith": frozenset({"smelt_item", "use_bucket"}),
-    "Portal-Nether": frozenset({"smelt_item", "use_bucket", "build_structure", "activate_portal"}),
+    "Miner-Smith": frozenset({"use_bucket"}),
+    "Portal-Nether": frozenset({"use_bucket", "build_structure", "activate_portal"}),
     "Pearls-Navigator": frozenset({"barter", "locate_stronghold"}),
 }
 POOL = COMMON | END_GAME | frozenset().union(*SPECIAL.values())
@@ -33,19 +33,33 @@ GOAL = (
     "Hand items to a nearby teammate with drop_item. Once the team is in the End, everyone fights: "
     "destroy the end crystals and attack the dragon whatever your role."
 )
+TIPS = (
+    "Get food early, before mining or exploring, and carry some. Health only comes back when food is 18 or more, "
+    "so eat before your health drops. Any type of log or planks works in recipes, even if an error names one, such "
+    "as pale_oak_log. Craft one item per craft_item call. If a teammate asks in chat for help or an item, "
+    "reply in chat and help if you can."
+)
 BASE_INSTRUCTIONS = {
-    "Gatherer": "You gather wood, food, wool for beds and other supplies, and share them with the team.",
+    "Gatherer": "You gather food, wood, wool for beds and other supplies, food first, and share them with the team.",
     "Miner-Smith": (
         "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. "
-        "Craft shields for the team: hostile mobs in the Nether and the End are much safer with one."
+        "Craft shields for the team: hostile mobs in the Nether and the End are much safer with one. "
+        "Hand each shield to a teammate without one before you craft the next. "
+        "Obsidian needs a diamond pickaxe: once you have an iron pickaxe, mine 3 diamonds (most common near Y level -58), "
+        "craft a diamond pickaxe and give it to the Portal-Nether player if they have none."
     ),
     "Portal-Nether": (
-        "You make flint and steel (smelt your own iron ingot with smelt_item), build and light the nether portal, find the nether fortress and "
-        "collect blaze rods. If you have no shield, pass allow_without_shield to fight blazes."
+        "You make flint and steel (smelt your own iron ingot with smelt_item), build and light the nether portal, "
+        "find the nether fortress and collect blaze rods. "
+        "Obsidian can only be mined with a diamond pickaxe, never with an iron one. Use an iron pickaxe to mine "
+        "3 diamonds (most common near Y level -58) and craft a diamond pickaxe, unless a teammate gives you one. Then carry "
+        "a water bucket and a stack of cobblestone, get 10 obsidian with collect_block, build the frame with "
+        "build_structure and light it with activate_portal. If you have no shield, pass allow_without_shield to fight blazes."
     ),
     "Pearls-Navigator": (
-        "You collect ender pearls by bartering or hunting endermen, craft eyes of ender and locate the "
-        "stronghold. If you have no shield, pass allow_without_shield to fight endermen."
+        "You collect ender pearls by hunting endermen, which appear in the Overworld mostly at night. "
+        "Hunt one whenever you see it, by day or night: you need no bow or shield first. Barter for pearls only "
+        "once the team has a nether portal. You craft eyes of ender and locate the stronghold. If you have no shield, pass allow_without_shield to fight endermen."
     ),
 }
 BOTS = {"Gatherer": "Gunther", "Miner-Smith": "WillSmith", "Portal-Nether": "Fireboy", "Pearls-Navigator": "Vihreakuula"}
@@ -113,7 +127,7 @@ def load_roles(path: Path = HARNESS) -> list[Role]:
         edit = harness[role]
         text = "\n\n".join(
             t
-            for t in (f"You are {bot}, the {role}.", BASE_INSTRUCTIONS[role], GOAL, roster, edit["instructions"])
+            for t in (f"You are {bot}, the {role}.", BASE_INSTRUCTIONS[role], GOAL, TIPS, roster, edit["instructions"])
             if t
         )
         roles.append(Role(role, bot, FIRST_PORT + i, text, tools_by_role[role]))

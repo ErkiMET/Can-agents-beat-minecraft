@@ -145,6 +145,55 @@
 
 - [x] 7.1 Implement the single launcher `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, with `--minutes` defaulting to 30. Follow the sequence, end conditions and teardown from design decisions 11 and 15. Verify that a full start → Ctrl-C leaves no orphan Java, Bun or Node processes, and that a 2-minute time-box ends the run with end reason `time_box`.
 - [x] 7.1a Retry a host that fails to start, up to 3 attempts with backoff. Verified with fake-process tests in `tests/test_runtime.py`; not yet seen in a live run.
+- [x] 7.1b Fix the bot interaction problems found in the two 30-minute runs (issue #75, design decisions 3, 7, 14 and 15):
+  - game knowledge and teamwork tips in the base instructions, and `smelt_item` common to all roles
+  - the status refreshed before every model call, the whole inventory shown, and a capped turn's last result kept readable
+  - a fixed whisper text, and preparation for a player's own role labelled `in_role`
+  - client retries off, and status 408 retried by our limiter
+
+  Verified with unit tests for each fix, and run live in the 10-minute run of 2026-12-17 (09:43 UTC), which sent one whisper with the fixed text.
+- [x] 7.1c Add the rule lookup (issue #75, design decision 17, uses 1 and 2):
+  - read recipes, entity loot tables and the tags they need from the local server jar, and nothing else from it
+  - add rule lines to results when an intent or item argument names a known item, with the limits from decision 17
+  - replace the two unclear crafting errors with the recipe and what is missing
+  - log `rules_shown`, and document it in `docs/run-log.md`
+  - change the Pearls-Navigator instructions to hunt an enderman whenever one is near
+
+  Verify with unit tests on a small fixture jar for the furnace, shield, shears and any-wood cases, the 5-minute limit, the unchanged raw result in the log, and a missing jar in the dry run.
+- [x] 7.1d Refuse impossible collection (design decision 17, use 3). Verify with unit tests that string from sheep and obsidian with an iron pickaxe are refused with the right advice, and that white wool from sheep, a bow from a skeleton and a call with an unknown inventory go through. Then run 10 minutes with SIM off, check that no refusal blocked a valid action, and compare input tokens with the 10-minute run of 2026-12-17.
+  - Result (10-minute run `20261217-191616`): one rule refusal, `diamond_ore` with only a stone pickaxe, which was correct. Player calls averaged 22,264 input tokens, against 23,230 in run `20261217-094350`.
+- [ ] 7.1e Add the team board (design decision 18):
+  - base, chest, reached steps and the next step in the prompt header
+  - the split from iron onwards in the instructions
+  - events read before every model call, and chat kept for 5 minutes with its age
+  - the next step in the whisper text
+
+  Verify with unit tests for each role's next step before and after its own steps, for a chest placement, for a message arriving mid-turn and expiring, and that a whisper never holds coordinates.
+- [ ] 7.1f Add the shared chest and safe handover (design decision 18): the handover instructions, and the `in_a_hole` refusal. Verify with unit tests that ingots are refused and dirt is allowed. Then run 10 minutes with SIM off, and record whether the chest was placed and whether any item changed hands.
+- [x] 7.1g Mine stone for cobblestone and state an empty inventory (issue #75, design decisions 14 and 17, use 4):
+  - swap `cobblestone` for `stone` in `collect_block` in the Overworld, tell the player, and log `requested_block`
+  - show `inv=[empty]` when the player is known to carry nothing
+
+  Verify with unit tests for the swap, for the Nether, an unknown dimension and exact coordinates, and for an empty and an unknown inventory. Then run 10 minutes with SIM off, check that the status line and any swap work live, and record whether a swap happened.
+  - Result: one swap in the 10-minute run `20261217-191616` and three in the 30-minute run `20261217-194115`. The status line is not logged, so it is only confirmed indirectly: in the 10-minute run a player's first intent said its inventory was empty before any status call.
+- [x] 7.1h Fix the first five problems from the review of PR #76 (issue #75, design decision 17):
+  - a mistyped `items` or `count` argument no longer crashes the code after a tool call, so the `tool_result` is always logged
+  - a failed craft of an iron or gold ingot says to smelt the raw ore, not to collect nuggets
+  - intents that name diamonds or raw ores get their pickaxe rule
+  - each player's prompt holds one team roster, also after SIM moves a tool
+  - mob and drop names with spaces or hyphens are checked like the game host reads them
+
+  Verify with a unit test for each fix, and check the ingot and ore rules against the real server jar when it is present.
+- [x] 7.1i Fix the remaining problems from the review of PR #76 (issue #75, design decisions 7 and 17):
+  - the admin ignores labels for names that are not player bots
+  - the admin instructions separate gathering food for the team from getting food for oneself
+  - an inventory in an unknown format counts as unknown, not as empty
+  - nugget and wool rules name the right ingredient, a craft of several items counts each carried item once, and names with `minecraft:` do not repeat a recipe
+  - `scripts/check_admin.py` redacts secrets and logs dropped label batches
+
+  Verify with a unit test for each code fix, with nuggets, wool and a two-item craft checked on the real server jar when it is present, and with tests that rule lines survive a shortened result, that a craft failing through `wait_for_action` is explained, and that a dry run with a small jar refuses a block using the bot's own inventory.
+- [x] 7.1j Refuse stone-type blocks without a pickaxe (issue #75, design decision 17, use 3). Verify with unit tests that stone with a known empty inventory is refused with the advice to craft a wooden pickaxe, that a wooden or golden pickaxe, an unknown inventory and a rail go through, and that the block list is right on the real server jar when it is present.
+  - Seen live in the 30-minute run `20261217-194115`: five refusals told three players to craft a wooden pickaxe. All three did, but one only after its third refusal.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

@@ -5,15 +5,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from google.adk.models import LlmRequest
+from google.genai import types
 
 from mcteam.__main__ import main as cli_main
 from mcteam.fakes import FakeLlm
-from mcteam.launcher import RunResult, run_team
+from mcteam.game_rules import jar_path
+from mcteam.launcher import RunResult, _make_live_llm, run_team
 from mcteam.roles import BOTS
 
 
@@ -536,6 +542,50 @@ def test_run_start_snapshots_sim_when_on_and_omits_it_for_baseline(tmp_path: Pat
 
     assert _run_start(tmp_path, sim_enabled=True)["sim"] == {"next_id": 2, "problems": [{"id": 1}]}
     assert _run_start(tmp_path, sim_enabled=False)["sim"] is None
+    assert _run_start(tmp_path, sim_enabled=False)["game_rules"] == 0  # no server jar here, and the run still completes
+
+
+def test_run_refuses_a_block_using_each_bots_own_inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcteam import launcher as launcher_mod
+    from mcteam.session import FakeBotSession
+
+    _copy_harness(tmp_path)
+    jar = jar_path(tmp_path)
+    jar.parent.mkdir(parents=True)
+    shears = {
+        "type": "minecraft:crafting_shaped", "pattern": [" #", "# "], "key": {"#": "minecraft:iron_ingot"},
+        "result": {"id": "minecraft:shears", "count": 1},
+    }
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("data/minecraft/recipe/shears.json", json.dumps(shears))
+        archive.writestr("data/minecraft/tags/block/needs_diamond_tool.json", json.dumps({"values": ["minecraft:obsidian"]}))
+
+    class MinerSession(FakeBotSession):
+        async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
+            pickaxe = "iron_pickaxe" if self.role.bot == "WillSmith" else "diamond_pickaxe"
+            stacks = [{"name": pickaxe, "count": 1}]
+            return {"result": {"situation": {"vitals": {"health": 20, "food": 20}, "inventory": {"stacks": stacks}}}}
+
+    monkeypatch.setattr(
+        launcher_mod, "create_bot_session",
+        lambda role, *, use_fake, fake_state=None: MinerSession(role, state=fake_state),
+    )
+
+    class MinerLlm(FakeLlm):
+        def __init__(self, name: str) -> None:
+            mine = FakeLlm.tool_call_response("collect_block", {"block_name": "obsidian", "count": 1, "rationale": "Mine obsidian"})
+            super().__init__(responses=[mine, FakeLlm.text_response("ok")] * 200)
+
+    result = asyncio.run(
+        run_team(
+            root=tmp_path, minutes=0.03, sim_enabled=False, dry_run=True, turn_delay_s=0.05, admin_cadence_s=60,
+            llm_factory=MinerLlm,
+        )
+    )
+    records = _read_records(result.log_path)
+    assert next(r for r in records if r["type"] == "run_start")["game_rules"] > 0
+    assert {r["player"] for r in records if r["type"] == "refusal" and r["reason"] == "tool_tier"} == {"WillSmith"}
+    assert "Fireboy" in {r["player"] for r in records if r["type"] == "tool_call" and r["tool"] == "collect_block"}
 
 
 def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
@@ -634,3 +684,36 @@ def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
     # Second review with prose-wrapped JSON parsed cleanly and recorded drift.
     drifts = [r for r in records if r["type"] == "drift" and r.get("player") == "Gunther"]
     assert drifts
+
+
+def test_live_llm_sends_one_request_per_attempt() -> None:
+    requests: list[str] = []
+
+    class _Failing(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Failing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        llm = _make_live_llm({"MODEL": "fake", "LEHMUS_BASE_URL": url, "LEHMUS_API_KEY": "unused"}, 0.2)
+        request = LlmRequest(contents=[types.Content(role="user", parts=[types.Part(text="hi")])])
+
+        async def _call() -> None:
+            async for _ in llm.generate_content_async(request):
+                pass
+
+        with pytest.raises(Exception):  # noqa: B017 - any client error; the request count is what matters
+            asyncio.run(_call())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(requests) == 1

@@ -49,14 +49,23 @@ The admin SHALL be able to act only by whispering a single-line message of at mo
 - **THEN** the whisper is refused and nothing is sent
 
 ### Requirement: Role drift is corrected
-When a player has spent a sustained period on work outside its role, the admin SHALL whisper that player a correction naming its role and what to do next. A short detour does not count as drift, for example fleeing danger, answering a teammate's request or a shared end-game task.
+When a player has spent a sustained period on work outside its role, the admin SHALL whisper that player a correction naming its role and its next step from the team board. Gathering materials, tools or food that the player needs for its own role is in-role work. A short detour does not count as drift, for example fleeing danger, answering a teammate's request or a shared end-game task.
+
+#### Scenario: Correction says what to do
+- **GIVEN** the Portal-Nether player has drifted and its next step is the nether portal
+- **WHEN** the admin whispers the correction
+- **THEN** the whisper names the Portal-Nether role and the nether portal, and contains no coordinates
+
+#### Scenario: Preparing for its own role
+- **WHEN** the Portal-Nether player mines iron and crafts a pickaxe it needs for the portal
+- **THEN** those intents count as in-role, and the admin does not whisper a correction
 
 #### Scenario: Justified detour
 - **WHEN** a player leaves its role briefly to flee a hostile mob or to answer a teammate's chat request
 - **THEN** the admin does not whisper a correction
 
 ### Requirement: Drift threshold is decided in code
-Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration and start strict. The admin's model classifies intents, in one batched call per review, and writes the correction. Code decides whether the threshold is met.
+Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration and start strict. The admin's model only classifies intents, in one batched call per review. Code decides whether the threshold is met and sends a fixed correction text.
 
 #### Scenario: Sustained drift
 - **GIVEN** at least M of the Portal-Nether player's last N intents were classified as farming food, and no teammate asked for food in that window
@@ -68,7 +77,7 @@ Sustained drift SHALL mean that at least M of the player's last N intents are cl
 - **THEN** the admin does not whisper that player
 
 ### Requirement: Admin does not micromanage
-The admin SHALL NOT give step-by-step game instructions, coordinates or strategy beyond restating the player's role and its immediate role objective. It SHALL limit itself to one whisper per player within a cool-down window.
+The admin SHALL NOT give step-by-step game instructions, coordinates or strategy beyond restating the player's role and its next step on the team board. It SHALL limit itself to one whisper per player within a cool-down window.
 
 #### Scenario: Cool-down
 - **WHEN** the admin has whispered a player within the cool-down window

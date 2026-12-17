@@ -322,16 +322,11 @@ def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_
     log_path = tmp_path / "run.jsonl"
     logger = RunLogger(log_path)
     rcon_calls: list[str] = []
-    writer_calls: list[str] = []
     now = [0.0]
 
     def classify(intents, chat_lines, statuses):
         now[0] += 30.0  # each review is one 30 s cadence step
         return [{"player": i["player"], "label": "off_role"} for i in intents]
-
-    async def write(player: str, role: str) -> str:
-        writer_calls.append(player)
-        return f"You are {role}: build the nether portal."
 
     supervisor = AdminSupervisor(
         status_cache={},
@@ -340,7 +335,6 @@ def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_
         logger=logger,
         tracker=DriftTracker(window_n=3, threshold_m=2),
         classifier=classify,
-        correction_writer=write,
         cadence_s=0.0,
         cooldown_s=120.0,
         clock=lambda: now[0],
@@ -351,8 +345,7 @@ def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_
 
     # reviews at t=30..150: threshold first met at t=60, cool-down lasts until t=180
     asyncio.run(supervisor.run(farming, max_reviews=5))
-    assert rcon_calls == ["msg Fireboy You are Portal-Nether: build the nether portal."]
-    assert writer_calls == ["Fireboy"]
+    assert rcon_calls == ["msg Fireboy You are Fireboy (Portal-Nether): return to your role objective."]
 
     asyncio.run(supervisor.run(farming, max_reviews=1))  # t=180: cool-down passed
     assert len(rcon_calls) == 2
@@ -371,23 +364,20 @@ def test_scripted_run_off_role_farmer_gets_exactly_one_whisper_per_cooldown(tmp_
     ]
 
 
-def test_sync_review_once_also_skips_writer_during_cooldown(tmp_path: Path) -> None:
+def test_sync_review_once_also_respects_cooldown(tmp_path: Path) -> None:
     rcon_calls: list[str] = []
-    writer_calls: list[str] = []
     supervisor = AdminSupervisor(
         status_cache={},
         watcher=ServerLogWatcher(tmp_path / "latest.log"),
         rcon_send=rcon_calls.append,
         tracker=DriftTracker(window_n=1, threshold_m=1),
         classifier=lambda intents, chat, statuses: [{"player": "Gunther", "label": "off_role"}],
-        correction_writer=lambda player, role: writer_calls.append(player) or "Back to gathering.",
         clock=lambda: 5.0,
     )
     intent = [{"player": "Gunther", "rationale": "mine diamonds"}]
     supervisor.review_once(intent)
     supervisor.review_once(intent)
     assert len(rcon_calls) == 1
-    assert writer_calls == ["Gunther"]
 
 
 def test_batch_accepts_null_team_request_from_model() -> None:
@@ -397,10 +387,36 @@ def test_batch_accepts_null_team_request_from_model() -> None:
     assert batch.labels[0].team_request is False
 
 
-def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
-    assert "Gathering or farming food, or any other work that belongs to another role, is `off_role`" in (
-        build_admin_instructions().replace("\n", " ")
+def test_labels_for_unknown_names_are_ignored(tmp_path: Path) -> None:
+    logger = RunLogger(tmp_path / "run.jsonl")
+    rcon_calls: list[str] = []
+    names = ["Portal-Nether", "Fireboy (Portal-Nether)", "Gunther"]
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=rcon_calls.append,
+        logger=logger,
+        tracker=DriftTracker(window_n=1, threshold_m=1),
+        classifier=lambda intents, chat, statuses: [{"player": n, "label": "off_role"} for n in names],
+        clock=lambda: 5.0,
     )
+    supervisor.review_once([{"player": "Fireboy", "rationale": "harvest wheat"}])
+    logger.close()
+    records = _read_jsonl(tmp_path / "run.jsonl")
+    assert [r["player"] for r in records if r["type"] == "drift"] == ["Gunther"]
+    assert not [r for r in records if r["type"] == "refusal"]
+    assert len(rcon_calls) == 1
+
+
+def test_admin_instructions_separate_team_food_from_own_food() -> None:
+    text = build_admin_instructions()
+    assert "such as gathering food for the team when the player is not the Gatherer, is `off_role`" in text
+    assert "food for itself" in text
+    assert "Gathering or farming food" not in text
+
+
+def test_admin_instructions_say_preparing_for_own_role_is_in_role() -> None:
+    assert "Getting what the player itself needs for its own role is `in_role`" in build_admin_instructions()
 
 
 def test_whisper_refuses_empty_text() -> None:

@@ -8,7 +8,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent, RunConfig
@@ -27,6 +27,7 @@ from mcteam.context import (
     make_bounded_prompt_callback,
     run_bounded_turn,
 )
+from mcteam.game_rules import CRAFT_ERROR_CODES, GameRules, RuleHints
 from mcteam.guards import NON_FOREGROUND_TOOLS, NOTE_TOOLS, PlayerGuards
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, Role
@@ -36,6 +37,7 @@ BOT_TO_ROLE: dict[str, str] = {bot: role for role, bot in BOTS.items()}
 DEFAULT_WAIT_TIMEOUT_MS = 30_000
 DEFAULT_MAX_WAIT_TIMEOUT_MS = 60_000
 MAX_MARKDOWN_CONTENT_CHARS = 1500
+COBBLESTONE_SWAP_NOTE = "this call mines stone, not cobblestone blocks: stone drops cobblestone and is safer to find"
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
 
@@ -321,6 +323,24 @@ def project_tool_response(
     return None
 
 
+def _requested_crafts(response: Any, args: Any) -> list[tuple[str, int]]:
+    """Items of a craft request, from the result (so it also works after wait_for_action) or else the arguments."""
+    for candidate in _iter_response_dicts(response):
+        detail = candidate.get("craft") or candidate.get("requirements")
+        if isinstance(detail, dict) and isinstance(detail.get("items"), list):
+            return [(str(i["item"]), int(i.get("requested") or i.get("count") or 1)) for i in detail["items"]]
+    items = args.get("items") if isinstance(args, dict) else None
+    crafts = []
+    for i in items if isinstance(items, list) else []:
+        if isinstance(i, dict):
+            try:
+                count = int(i.get("count") or 1)
+            except (TypeError, ValueError):
+                count = 1
+            crafts.append((str(i.get("item_name")), count))
+    return crafts
+
+
 def _is_result_not_retrieved_override(override: dict[str, Any] | None) -> bool:
     if not isinstance(override, dict):
         return False
@@ -471,6 +491,9 @@ def create_player_agent(
     before_model_callback: Callable[..., Any] | None = None,
     async_wrapper: AsyncActionWrapper | None = None,
     logger: RunLogger | None = None,
+    rules: GameRules | None = None,
+    carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
+    dimension_fn: Callable[[], str | None] = lambda: None,
 ) -> LlmAgent:
     """Create an ADK LlmAgent for a player role with guards, async action wrapper, and call/result logging."""
     wrapper = async_wrapper or AsyncActionWrapper()
@@ -482,6 +505,8 @@ def create_player_agent(
 
     if run_logger is not None:
         executed_calls: set[str] = set()
+        swapped_calls: set[str] = set()
+        hints = RuleHints(rules) if rules else None
 
         def _call_key(tool_name: str, tool_context: Any) -> str:
             cid = getattr(tool_context, "function_call_id", None)
@@ -489,7 +514,19 @@ def create_player_agent(
 
         def _log_tool_call(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
             tool_name = getattr(tool, "name", None) or str(tool)
-            executed_calls.add(_call_key(tool_name, tool_context))
+            key = _call_key(tool_name, tool_context)
+            executed_calls.add(key)
+            extra: dict[str, Any] = {}
+            # Natural cobblestone is mostly spawner-room walls; stone is everywhere and drops the same item.
+            if (
+                tool_name == "collect_block"
+                and str(args.get("block_name")).strip().lower().removeprefix("minecraft:") == "cobblestone"
+                and all(args.get(axis) is None for axis in "xyz")
+                and str(dimension_fn()).lower().removeprefix("minecraft:") == "overworld"
+            ):
+                args["block_name"] = "stone"
+                swapped_calls.add(key)
+                extra["requested_block"] = "cobblestone"
             run_logger.log(
                 "tool_call",
                 player=role.bot,
@@ -497,6 +534,7 @@ def create_player_agent(
                 tool=tool_name,
                 args=dict(args) if isinstance(args, dict) else args,
                 call_id=getattr(tool_context, "function_call_id", None),
+                **extra,
             )
             return None
 
@@ -520,6 +558,23 @@ def create_player_agent(
             err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
+            lines = [COBBLESTONE_SWAP_NOTE] if key in swapped_calls else []
+            swapped_calls.discard(key)
+            if hints is not None and rules is not None and tool_name not in NOTE_TOOLS:
+                explained: list[str] = []
+                if extract_tool_error_code(tool_response) in CRAFT_ERROR_CODES:
+                    crafts = _requested_crafts(tool_response, args)
+                    texts = _collect_error_texts(tool_response, _iter_response_dicts(tool_response))
+                    needs_table = any("No crafting table is in reach" in t for t in texts)
+                    why = rules.craft_error(crafts, carried_fn(), needs_table)
+                    if why is not None:
+                        override = {"state": "settled", "code": "CRAFT_MATERIALS_MISSING", "error": why}
+                        explained = [name for name, _ in crafts]
+                lines += hints.for_call(args, skip=explained)
+            if lines:
+                fields["rules_shown"] = lines
+                shown = override if override is not None else tool_response
+                override = {"rules": "; ".join(lines), **(shown if isinstance(shown, dict) else {"result": shown})}
             run_logger.log("tool_result", **fields)
             return override
 
@@ -630,6 +685,7 @@ class PlayerLoop:
             )
         self.runner = InMemoryRunner(agent=agent, app_name=app_name)
         self._session_id: str | None = None
+        self._status_is_fresh = False
 
     def current_status(self) -> Any:
         """Return the latest observed raw status payload for this bot."""
@@ -645,9 +701,9 @@ class PlayerLoop:
         max_turns: int = 8,
         max_result_chars: int = 160,
         max_current_result_chars: int = 2400,
-    ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
-        """Build a bounded before_model_callback directly wired to this loop's status, chat, and death tracker."""
-        return make_bounded_prompt_callback(
+    ) -> Callable[[CallbackContext, LlmRequest], Awaitable[LlmResponse | None]]:
+        """Build a bounded before_model_callback that refreshes this loop's status before every model call."""
+        build_prompt = make_bounded_prompt_callback(
             role=self.role,
             status_fn=self.current_status,
             notes_fn=notes_fn if notes_fn is not None else list,
@@ -657,6 +713,25 @@ class PlayerLoop:
             max_result_chars=max_result_chars,
             max_current_result_chars=max_current_result_chars,
         )
+
+        async def _before_model(callback_context: CallbackContext, llm_request: LlmRequest) -> LlmResponse | None:
+            if not self._status_is_fresh:
+                await self._refresh_status()
+            self._status_is_fresh = False  # run_turn's own fetch covers only the first call
+            return build_prompt(callback_context, llm_request)
+
+        return _before_model
+
+    async def _refresh_status(self) -> Any:
+        """Fetch this bot's status and update the loop, the shared cache and the ladder feed."""
+        raw_status = await _maybe_await(self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE))
+        status = _unwrap_tool_payload(raw_status)
+        self.latest_status = status
+        self.latest_status_snapshot = extract_status_snapshot(status)
+        self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
+        if self.on_status is not None:
+            self.on_status(self.role.bot, status)
+        return status
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
@@ -691,15 +766,8 @@ class PlayerLoop:
                 if isinstance(ev, dict):
                     self.death_tracker.record_from_event(ev)
 
-            raw_status = await _maybe_await(
-                self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE)
-            )
-            status = _unwrap_tool_payload(raw_status)
-            self.latest_status = status
-            self.latest_status_snapshot = extract_status_snapshot(status)
-            self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
-            if self.on_status is not None:
-                self.on_status(self.role.bot, status)
+            status = await self._refresh_status()
+            self._status_is_fresh = True
 
             if self.agent.before_model_callback is not None:
                 prompt = f"Turn {turn}. Choose your next step and state your intent in the tool's rationale."

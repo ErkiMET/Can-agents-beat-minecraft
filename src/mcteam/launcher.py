@@ -30,8 +30,9 @@ from mcteam.admin import (
     parse_admin_batch,
 )
 from mcteam.config import load_env
-from mcteam.context import DeathTracker
+from mcteam.context import DeathTracker, carried_items, extract_status_snapshot
 from mcteam.fakes import FakeLlm, make_scripted_responses
+from mcteam.game_rules import GameRules, jar_path
 from mcteam.guards import make_player_guards
 from mcteam.ladder import LadderTracker
 from mcteam.log import RunLogger
@@ -144,15 +145,12 @@ async def _ask_single_turn(agent: LlmAgent, prompt: str, *, app_name: str = "mct
     return "".join(chunks).strip()
 
 
-def make_admin_callbacks(
+def make_admin_classifier(
     admin_agent: LlmAgent,
     *,
     logger: RunLogger | None = None,
-) -> tuple[
-    Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Awaitable[IntentClassificationBatch]],
-    Callable[[str, str], Awaitable[str]],
-]:
-    """The admin model's two jobs: one batched labelling call, and writing a correction."""
+) -> Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Awaitable[IntentClassificationBatch]]:
+    """The admin model's only job: one batched labelling call per review."""
 
     async def classify(
         intents: list[dict[str, Any]],
@@ -170,16 +168,7 @@ def make_admin_callbacks(
         )
         return parse_admin_batch(reply, logger=logger)
 
-    async def write_correction(player: str, role_name: str) -> str:
-        reply = await _ask_single_turn(
-            admin_agent,
-            f"Write a short one-line whisper (<=200 chars, no leading /) reminding {player} to stay on "
-            f"their {role_name} role and naming its immediate role objective.",
-        )
-        cleaned = " ".join(reply.split()).lstrip("/")[:200]
-        return cleaned or f"Please stay on your {role_name} role."
-
-    return classify, write_correction
+    return classify
 
 
 def _dispatch_server_events(
@@ -247,6 +236,7 @@ def _make_live_llm(env: dict[str, str], temperature: float) -> BaseLlm:
         api_key=env["LEHMUS_API_KEY"],
         temperature=temperature,
         timeout=60,
+        max_retries=0,  # LlmLimiter retries and logs; hidden client retries tripled the timeout
     )
 
 
@@ -405,8 +395,16 @@ async def run_team(
         player_agents: dict[str, LlmAgent] = {}
         player_loops: list[PlayerLoop] = []
 
+        rules = GameRules.load(jar_path(root))
+
         for role in roles:
-            guards = make_player_guards(role, logger, on_intent=_record_intent)
+            def _carried(bot: str = role.bot) -> Any:
+                return carried_items(status_cache.get(bot, {}).get("status"))
+
+            def _dimension(bot: str = role.bot) -> str | None:
+                return extract_status_snapshot(status_cache.get(bot, {}).get("status"))["dimension"]
+
+            guards = make_player_guards(role, logger, on_intent=_record_intent, rules=rules, carried_fn=_carried)
             note_save, note_read = make_note_tools(notes, role.bot, logger=None)
             player_llm = _build_llm(role.bot, _make_dry_run_player_llm)
             session = create_bot_session(role, use_fake=actual_use_fake_tools)
@@ -418,6 +416,9 @@ async def run_team(
                 tools=[*session.game_tools, note_save, note_read],
                 guards=guards,
                 logger=logger,
+                rules=rules,
+                carried_fn=_carried,
+                dimension_fn=_dimension,
             )
             player_agents[role.bot] = agent
 
@@ -448,14 +449,12 @@ async def run_team(
             server.rcon if server is not None else (lambda _cmd: "")
         )
 
-        _admin_classify, _admin_write_correction = make_admin_callbacks(admin_agent, logger=logger)
         admin = AdminSupervisor(
             status_cache=status_cache,
             watcher=watcher,
             rcon_send=rcon_send,
             logger=logger,
-            classifier=_admin_classify,
-            correction_writer=_admin_write_correction,
+            classifier=make_admin_classifier(admin_agent, logger=logger),
             cadence_s=effective_admin_cadence,
             stop_event=stop_event,
         )
@@ -512,6 +511,7 @@ async def run_team(
             baseline=not sim_enabled,
             dry_run=dry_run,
             mine_ai_mcp_commit=PINNED_COMMIT,
+            game_rules=len(rules.recipes),
             roles={r.role: {"bot": r.bot, "port": r.port, "tools": sorted(r.tools)} for r in roles},
             harness=harness_data,
             sim=SimStore(root / "memory" / "sim.json").data if sim_enabled else None,

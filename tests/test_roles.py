@@ -67,8 +67,8 @@ def test_harness_adding_excluded_tool_is_refused(tmp_path, tool):
 
 
 def test_harness_can_move_pool_tools(tmp_path):
-    gatherer = load_roles(harness(tmp_path, add_tools=["smelt_item"], instructions="Smelt food."))[0]
-    assert "smelt_item" in gatherer.tools and gatherer.instructions.endswith("Smelt food.")
+    gatherer = load_roles(harness(tmp_path, add_tools=["use_bucket"], instructions="Carry water."))[0]
+    assert "use_bucket" in gatherer.tools and gatherer.instructions.endswith("Carry water.")
 
 
 @pytest.mark.parametrize("tool", ["enter_end_portal", "shoot_dragon"])
@@ -96,26 +96,33 @@ def test_team_list_shows_special_tools_while_keeping_bot_role_pairs():
     line = team_list()
     assert "Gunther = Gatherer" in line
     assert "Gunther = Gatherer (" not in line
-    assert "WillSmith = Miner-Smith (smelt_item, use_bucket)" in line
-    assert "Fireboy = Portal-Nether (activate_portal, build_structure, smelt_item, use_bucket)" in line
+    assert "WillSmith = Miner-Smith (use_bucket)" in line
+    assert "Fireboy = Portal-Nether (activate_portal, build_structure, use_bucket)" in line
     assert "Vihreakuula = Pearls-Navigator (barter, locate_stronghold)" in line
 
     roles = load_roles(ROOT / "memory/harness.json")
     fireboy = next(r for r in roles if r.bot == "Fireboy")
-    assert "WillSmith = Miner-Smith (smelt_item, use_bucket)" in fireboy.instructions
+    assert "WillSmith = Miner-Smith (use_bucket)" in fireboy.instructions
 
 
 def test_load_roles_builds_team_roster_from_active_harness_tools(tmp_path):
     data = json.loads((ROOT / "memory/harness.json").read_text())
-    data["Gatherer"]["add_tools"] = ["smelt_item"]
-    data["Miner-Smith"]["remove_tools"] = ["smelt_item", "use_bucket"]
+    data["Gatherer"]["add_tools"] = ["use_bucket"]
+    data["Miner-Smith"]["remove_tools"] = ["use_bucket"]
     path = tmp_path / "harness.json"
     path.write_text(json.dumps(data))
 
     roles = load_roles(path)
     for role_obj in roles:
         assert all(f"{bot} = {role}" in role_obj.instructions for role, bot in BOTS.items())
-        assert "Gunther = Gatherer (smelt_item)" in role_obj.instructions
+        assert "Gunther = Gatherer (use_bucket)" in role_obj.instructions
         assert "WillSmith = Miner-Smith" in role_obj.instructions
         assert "WillSmith = Miner-Smith (" not in role_obj.instructions
-        assert "Fireboy = Portal-Nether (activate_portal, build_structure, smelt_item, use_bucket)" in role_obj.instructions
+        assert "Fireboy = Portal-Nether (activate_portal, build_structure, use_bucket)" in role_obj.instructions
+
+
+def test_every_role_can_smelt_and_portal_and_smith_know_the_diamond_step():
+    roles = {r.role: r for r in load_roles(ROOT / "memory/harness.json")}
+    assert all("smelt_item" in r.tools for r in roles.values())
+    for role in ("Portal-Nether", "Miner-Smith"):
+        assert "diamond pickaxe" in roles[role].instructions
