@@ -8,7 +8,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent, RunConfig
@@ -27,6 +27,7 @@ from mcteam.context import (
     make_bounded_prompt_callback,
     run_bounded_turn,
 )
+from mcteam.game_rules import CRAFT_ERROR_CODES, GameRules, RuleHints
 from mcteam.guards import NON_FOREGROUND_TOOLS, NOTE_TOOLS, PlayerGuards
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, Role
@@ -321,6 +322,16 @@ def project_tool_response(
     return None
 
 
+def _requested_crafts(response: Any, args: Any) -> list[tuple[str, int]]:
+    """Items of a craft request, from the result (so it also works after wait_for_action) or else the arguments."""
+    for candidate in _iter_response_dicts(response):
+        detail = candidate.get("craft") or candidate.get("requirements")
+        if isinstance(detail, dict) and isinstance(detail.get("items"), list):
+            return [(str(i["item"]), int(i.get("requested") or i.get("count") or 1)) for i in detail["items"]]
+    items = args.get("items") if isinstance(args, dict) else None
+    return [(str(i.get("item_name")), int(i.get("count") or 1)) for i in items or [] if isinstance(i, dict)]
+
+
 def _is_result_not_retrieved_override(override: dict[str, Any] | None) -> bool:
     if not isinstance(override, dict):
         return False
@@ -471,6 +482,8 @@ def create_player_agent(
     before_model_callback: Callable[..., Any] | None = None,
     async_wrapper: AsyncActionWrapper | None = None,
     logger: RunLogger | None = None,
+    rules: GameRules | None = None,
+    carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
 ) -> LlmAgent:
     """Create an ADK LlmAgent for a player role with guards, async action wrapper, and call/result logging."""
     wrapper = async_wrapper or AsyncActionWrapper()
@@ -482,6 +495,7 @@ def create_player_agent(
 
     if run_logger is not None:
         executed_calls: set[str] = set()
+        hints = RuleHints(rules) if rules else None
 
         def _call_key(tool_name: str, tool_context: Any) -> str:
             cid = getattr(tool_context, "function_call_id", None)
@@ -520,6 +534,21 @@ def create_player_agent(
             err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
+            if hints is not None and rules is not None and tool_name not in NOTE_TOOLS:
+                explained: list[str] = []
+                if extract_tool_error_code(tool_response) in CRAFT_ERROR_CODES:
+                    crafts = _requested_crafts(tool_response, args)
+                    texts = _collect_error_texts(tool_response, _iter_response_dicts(tool_response))
+                    needs_table = any("No crafting table is in reach" in t for t in texts)
+                    why = rules.craft_error(crafts, carried_fn(), needs_table)
+                    if why is not None:
+                        override = {"state": "settled", "code": "CRAFT_MATERIALS_MISSING", "error": why}
+                        explained = [name for name, _ in crafts]
+                lines = hints.for_call(args, skip=explained)
+                if lines:
+                    fields["rules_shown"] = lines
+                    shown = override if override is not None else tool_response
+                    override = {"rules": "; ".join(lines), **(shown if isinstance(shown, dict) else {"result": shown})}
             run_logger.log("tool_result", **fields)
             return override
 

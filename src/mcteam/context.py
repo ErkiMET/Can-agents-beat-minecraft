@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -98,6 +99,17 @@ def _unwrap_status_dict(raw_status: Any) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     return data["situation"] if isinstance(data.get("situation"), dict) else data
+
+
+def carried_items(raw_status: Any) -> Counter[str] | None:
+    """Count the items a status says the bot carries, or None when it holds no inventory."""
+    situation = _unwrap_status_dict(raw_status)
+    if situation is None or situation.get("inventory") is None:
+        return None
+    carried: Counter[str] = Counter()
+    for stack in extract_status_snapshot(raw_status)["inventory"]:
+        carried[stack["name"].removeprefix("minecraft:")] += stack["count"]
+    return carried
 
 
 def _opt_bool(mapping: dict[str, Any], *keys: str) -> bool | None:
@@ -478,6 +490,8 @@ def _hoist_bounded_fields(resp: dict[str, Any]) -> dict[str, Any]:
 
     for key in ("state", "wakeReason", "actionId", "action", "status", "code", "error", "ok", "isError"):
         _set_if_missing(key, resp.get(key))
+    if resp.get("rules"):
+        compact["rules"] = resp["rules"]
 
     output = resp.get("output")
     if isinstance(output, dict):

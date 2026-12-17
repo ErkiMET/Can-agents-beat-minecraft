@@ -94,11 +94,18 @@ After its bot dies and respawns, a player SHALL keep playing in its role. Its ne
 - **THEN** the player's next turn starts with a note of the death and its cause, and the player loop continues without a restart
 
 ### Requirement: Coordination through public chat
-Players SHALL coordinate with each other only through the in-game public chat, by sending and reading chat messages. No other channel between players is allowed. A player's own loop reads its chat and events once per turn and puts the new ones into the player's prompt. The model does not poll for them. Each chat line shown to a model SHALL carry the sender's role next to its bot name. A player's chat messages SHALL be at most 200 characters.
+Players SHALL coordinate with each other only through the in-game public chat, by sending and reading chat messages. No other channel between players is allowed. The code-written team board is not such a channel, because players cannot write to it. Each chat line shown to a model SHALL carry the sender's role next to its bot name. A player's chat messages SHALL be at most 200 characters.
 
 #### Scenario: Request between teammates
 - **WHEN** the Miner-Smith posts in chat that it needs 3 obsidian
-- **THEN** the other players see that message in their next turn as `<WillSmith (Miner-Smith)> ...`
+- **THEN** the other players see that message in their next model call as `<WillSmith (Miner-Smith)> ...` with its age
+
+### Requirement: Chat stays visible
+A player's own loop SHALL read its chat and events before every model call, and SHALL keep each message in the player's prompt with its age for 5 minutes, up to the newest 10. The model does not poll for them.
+
+#### Scenario: Request during a long turn
+- **WHEN** a teammate's request arrives while a player is in the middle of a turn
+- **THEN** that player's next model call in the same turn shows the request, and later calls keep showing it until it is 5 minutes old
 
 #### Scenario: Chat flood
 - **WHEN** a player tries to send more chat messages than the per-player rate limit allows
@@ -107,6 +114,77 @@ Players SHALL coordinate with each other only through the in-game public chat, b
 #### Scenario: Chat message too long
 - **WHEN** a player tries to send a chat message longer than 200 characters
 - **THEN** the message is refused in code before it reaches the game, and the refusal is logged
+
+### Requirement: Team board
+Every player's prompt SHALL show a team board written by code: the base position, the shared chest's position once it is placed, the ladder steps the team has verifiably reached, and that player's next step. The next step SHALL be the first unreached step in the role's own range, or the role's standing duty when that range is done or empty. From the step of entering the End, all players SHALL have the same next step. Base and chest positions SHALL come only from the current run.
+
+#### Scenario: Next step moves on
+- **GIVEN** the Portal-Nether player's next step is flint and steel
+- **WHEN** the ladder tracker verifies flint and steel
+- **THEN** that player's next model call shows the nether portal as its next step
+
+#### Scenario: Claim without evidence
+- **WHEN** a player says in chat that it has built the portal, but the ladder tracker has no evidence
+- **THEN** the board does not show the step as reached
+
+#### Scenario: Chest is placed
+- **WHEN** the Gatherer's chest placement near the base succeeds
+- **THEN** every player's board shows the chest's position
+
+### Requirement: Work is split from iron onwards
+Each player SHALL be instructed to make its own wood and stone tools, then to work on its own role's steps, and never to wait for a teammate's delivery when it can make the item itself.
+
+#### Scenario: Nobody has delivered iron
+- **WHEN** the Portal-Nether player needs an iron ingot and no teammate has brought one
+- **THEN** its instructions tell it to mine and smelt its own
+
+### Requirement: Safe handover of items
+Players SHALL be instructed to hand items directly to a teammate within about 30 blocks, and otherwise to leave them in the shared chest. A `drop_item` call with `in_a_hole` SHALL be refused in code unless every item in it is on a fixed junk list.
+
+#### Scenario: Useful items into a disposal pit
+- **WHEN** a player calls `drop_item` with `in_a_hole` for iron ingots
+- **THEN** the call is refused with a message to use the shared chest, nothing is dropped, and the refusal is logged
+
+#### Scenario: Junk into a disposal pit
+- **WHEN** a player calls `drop_item` with `in_a_hole` for dirt and gravel only
+- **THEN** the call goes through
+
+### Requirement: Game rules come from game data
+The system SHALL look up recipes, smelting, mob drops and tool requirements in the vanilla server's own data, and SHALL NOT rely on the model to know them. It SHALL read no structure, chest-loot or world-generation data. If the data is missing, the run SHALL continue without rule lines and log that once.
+
+#### Scenario: Crafting fails for a missing ingredient
+- **WHEN** a player without iron tries to craft a shield
+- **THEN** the error it sees names any planks and one iron ingot, what it carries and what is missing, while the run log keeps the original error
+
+#### Scenario: Server data is missing
+- **WHEN** a dry run starts on a machine without the server jar
+- **THEN** the run completes without rule lines, and the log says the lookup is empty
+
+### Requirement: Rules are shown when an item is named
+When a player's intent or item arguments name a known item, the result it gets back SHALL include that item's rule, within a fixed limit per result and without repeating the same rule to the same player for 5 minutes.
+
+#### Scenario: Wrong recipe in an intent
+- **WHEN** a player collects clay with the rationale "need clay to craft a furnace"
+- **THEN** the result it sees includes the furnace recipe, which is cobblestone
+
+#### Scenario: Rule is not repeated
+- **WHEN** a player names the same item in several intents within 5 minutes
+- **THEN** only the first result includes that item's rule
+
+### Requirement: Impossible collection is refused
+A request for a mob drop SHALL be refused in code when that mob cannot drop the item and the game data lists another mob that does. A request to collect a block SHALL be refused when the block needs a better pickaxe than any the player carries. The refusal SHALL name what works. When the data or the inventory is unknown, the call SHALL go through.
+
+#### Scenario: String from sheep
+- **WHEN** a player calls `collect_mob_drop` for string from sheep
+- **THEN** the call is refused before the hunt starts, and the message names spiders
+
+#### Scenario: Obsidian with an iron pickaxe
+- **WHEN** a player whose best pickaxe is iron calls `collect_block` for obsidian
+- **THEN** the call is refused, and the message says it needs a diamond or netherite pickaxe
+
+#### Scenario: Worn gear stays allowed
+- **WHEN** a player calls `collect_mob_drop` for a bow from a skeleton
+- **THEN** the call goes through, because no mob's drop data lists a bow
 
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove:

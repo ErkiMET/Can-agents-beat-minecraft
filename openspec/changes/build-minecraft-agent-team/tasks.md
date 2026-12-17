@@ -151,7 +151,24 @@
   - a fixed whisper text, and preparation for a player's own role labelled `in_role`
   - client retries off, and status 408 retried by our limiter
 
-  Verified with unit tests for each fix; not yet seen in a live run.
+  Verified with unit tests for each fix, and run live in the 10-minute run of 2026-12-17 (09:43 UTC), which sent one whisper with the fixed text.
+- [x] 7.1c Add the rule lookup (issue #75, design decision 17, uses 1 and 2):
+  - read recipes, entity loot tables and the tags they need from the local server jar, and nothing else from it
+  - add rule lines to results when an intent or item argument names a known item, with the limits from decision 17
+  - replace the two unclear crafting errors with the recipe, what is carried and what is missing
+  - log `rules_shown`, and document it in `docs/run-log.md`
+  - change the Pearls-Navigator instructions to hunt an enderman whenever one is near
+
+  Verify with unit tests on a small fixture jar for the furnace, shield, shears and any-wood cases, the 5-minute limit, the unchanged raw result in the log, and a missing jar in the dry run.
+- [ ] 7.1d Refuse impossible collection (design decision 17, use 3). Verify with unit tests that string from sheep and obsidian with an iron pickaxe are refused with the right advice, and that white wool from sheep, a bow from a skeleton and a call with an unknown inventory go through. Then run 10 minutes with SIM off, check that no refusal blocked a valid action, and compare input tokens with the 10-minute run of 2026-12-17.
+- [ ] 7.1e Add the team board (design decision 18):
+  - base, chest, reached steps and the next step in the prompt header
+  - the split from iron onwards in the instructions
+  - events read before every model call, and chat kept for 5 minutes with its age
+  - the next step in the whisper text
+
+  Verify with unit tests for each role's next step before and after its own steps, for a chest placement, for a message arriving mid-turn and expiring, and that a whisper never holds coordinates.
+- [ ] 7.1f Add the shared chest and safe handover (design decision 18): the handover instructions, and the `in_a_hole` refusal. Verify with unit tests that ingots are refused and dirt is allowed. Then run 10 minutes with SIM off, and record whether the chest was placed and whether any item changed hands.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

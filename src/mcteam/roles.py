@@ -57,7 +57,8 @@ BASE_INSTRUCTIONS = {
         "build_structure and light it with activate_portal. If you have no shield, pass allow_without_shield to fight blazes."
     ),
     "Pearls-Navigator": (
-        "You collect ender pearls by hunting endermen, which appear in the Overworld at night. Barter for pearls only "
+        "You collect ender pearls by hunting endermen, which appear in the Overworld mostly at night. "
+        "Hunt one whenever you see it, by day or night: you need no bow or shield first. Barter for pearls only "
         "once the team has a nether portal. You craft eyes of ender and locate the stronghold. If you have no shield, pass allow_without_shield to fight endermen."
     ),
 }

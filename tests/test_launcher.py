@@ -540,6 +540,7 @@ def test_run_start_snapshots_sim_when_on_and_omits_it_for_baseline(tmp_path: Pat
 
     assert _run_start(tmp_path, sim_enabled=True)["sim"] == {"next_id": 2, "problems": [{"id": 1}]}
     assert _run_start(tmp_path, sim_enabled=False)["sim"] is None
+    assert _run_start(tmp_path, sim_enabled=False)["game_rules"] == 0  # no server jar here, and the run still completes
 
 
 def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(

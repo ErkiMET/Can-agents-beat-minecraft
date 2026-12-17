@@ -30,8 +30,9 @@ from mcteam.admin import (
     parse_admin_batch,
 )
 from mcteam.config import load_env
-from mcteam.context import DeathTracker
+from mcteam.context import DeathTracker, carried_items
 from mcteam.fakes import FakeLlm, make_scripted_responses
+from mcteam.game_rules import GameRules, jar_path
 from mcteam.guards import make_player_guards
 from mcteam.ladder import LadderTracker
 from mcteam.log import RunLogger
@@ -394,8 +395,13 @@ async def run_team(
         player_agents: dict[str, LlmAgent] = {}
         player_loops: list[PlayerLoop] = []
 
+        rules = GameRules.load(jar_path(root))
+
         for role in roles:
-            guards = make_player_guards(role, logger, on_intent=_record_intent)
+            def _carried(bot: str = role.bot) -> Any:
+                return carried_items(status_cache.get(bot, {}).get("status"))
+
+            guards = make_player_guards(role, logger, on_intent=_record_intent, rules=rules, carried_fn=_carried)
             note_save, note_read = make_note_tools(notes, role.bot, logger=None)
             player_llm = _build_llm(role.bot, _make_dry_run_player_llm)
             session = create_bot_session(role, use_fake=actual_use_fake_tools)
@@ -407,6 +413,8 @@ async def run_team(
                 tools=[*session.game_tools, note_save, note_read],
                 guards=guards,
                 logger=logger,
+                rules=rules,
+                carried_fn=_carried,
             )
             player_agents[role.bot] = agent
 
@@ -499,6 +507,7 @@ async def run_team(
             baseline=not sim_enabled,
             dry_run=dry_run,
             mine_ai_mcp_commit=PINNED_COMMIT,
+            game_rules=len(rules.recipes),
             roles={r.role: {"bot": r.bot, "port": r.port, "tools": sorted(r.tools)} for r in roles},
             harness=harness_data,
             sim=SimStore(root / "memory" / "sim.json").data if sim_enabled else None,

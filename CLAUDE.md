@@ -24,6 +24,8 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
   - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25578, in that order. Bot names live only in the role definitions, and everything else is derived from them.
   - Each player sees only its role's tools, via an ADK `tool_filter` plus a callback guard. The basic survival, observation, hand-over and portal-travel tools are common to all roles. Only specialised ladder actions are role-specific (design decision 3).
   - Players coordinate only through public in-game chat. The loop labels each chat line with the sender's role.
+  - **Planned, not built yet (tasks 7.1e and 7.1f):** code adds a team board to every prompt: base, shared chest, reached ladder steps and the player's next step. Every player makes its own stone tools, and the work is split from iron onwards (design decision 18).
+  - Recipes, mob drops and tool requirements are looked up in code from the vanilla server jar, not left to the model's memory (design decision 17).
 - **Admin agent:** a supervisor with no bot of its own. It observes read-only, from the orchestrator's trace, the status cache and server-log chat. Its only game action is `whisper(player, text)`, sent as RCON `msg` (confirmed by task 4.1: arrives from `Rcon`) and used to correct role drift. If the RCON gate test fails, a fallback Mineflayer bot sends whispers (design decision 7).
 - **Proposer and Selector agents:** they run between runs and evolve the players' harness with SIM (Self-Improvement Memory, arXiv 2611.18856). Players see only the harness, never the SIM history.
 - **Orchestration** has two levels: in-game group chat with a supervisor, and a propose → select pipeline between runs.
@@ -37,7 +39,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 - **Secrets:** the Lehmus API key lives only in `.env`, which is git-ignored. Never print, log, commit or hard-code it, and never read `.env` back into the conversation. Logs pass through a redaction filter.
 - **Public repo:** course documents (`*.odt`, `*.pdf`, `*.docx`, `*.pptx`) and the `mine-ai-mcp-main/` checkout are git-ignored. Check `git status` before committing.
-- **No pre-scouted knowledge:** no prompt, note, harness edit or memory may contain coordinates, routes or structure locations from the mine-ai-mcp dataset, seed maps or anything outside the current run. The team chose "knowledge level A" deliberately.
+- **No pre-scouted knowledge:** no prompt, note, harness edit or memory may contain coordinates, routes or structure locations from the mine-ai-mcp dataset, seed maps or anything outside the current run. The team chose "knowledge level A" deliberately. The rule lookup may read only recipes, entity drops and their tags from the server jar, never structure, chest-loot or world-generation data.
 - **mine-ai-mcp** is an external dependency, pinned to commit `95fe7572f8931f8afb4e002d9fac165ad2858f72`. `prepare-world` clones it into the git-ignored `server/mine-ai-mcp/`, and hosts run from there with `bun`. Every run checks the clone's commit. Don't copy its source into the tracked repo, and don't patch it.
 - **Intent before action:** every tool call must carry a one-line intent in mine-ai-mcp's required `rationale` argument (1–200 characters). It is enforced in code: an empty or over-long rationale is refused, and there is one game action per model response. Intents go to the run log and live view, never to game chat.
 - **Weak-model design:** prefer hard checks in code (callbacks, validators, thresholds) over trusting the model to follow instructions.
@@ -48,7 +50,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
   - Submit with `submission_id` and a short `wait_timeout_ms`. If the result is `pending`, poll `wait_for_action` (at most 120 s per call).
   - A new action is refused with `RESULT_NOT_RETRIEVED` until the previous result has been read.
   - Set the MCP HTTP timeout above the longest wait.
-- **`read_recent_events` advances that bot's read cursor.** Only the player loop calls it, once per turn in JSON mode. The model never gets the tool, and the admin never connects to a player's host.
+- **`read_recent_events` advances that bot's read cursor.** Only the player loop calls it, once per turn in JSON mode (task 7.1e will make it once before every model call). The model never gets the tool, and the admin never connects to a player's host.
 - **`send_message` is public chat only** and rejects text starting with `/`. Whispers can be received (event channel `whisper`) but not sent through mine-ai-mcp, so the admin whispers over RCON instead. A bot's own chat comes back with `direction: "outgoing"`, and the sender filter drops it.
 - **Sessions** are closed after 30 minutes without traffic. Reconnect the toolset after a pause.
 - **The host flag is `--listen-port`.** Each bot's database is `<data-root>/<world-id>/bots/<bot-id>/bot-data.sqlite`, in WAL mode.
