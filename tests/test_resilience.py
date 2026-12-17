@@ -60,7 +60,7 @@ def test_llm_limiter_enforces_concurrency_semaphore():
     assert peak <= 4
 
 
-def test_llm_limiter_retries_any_5xx_and_fails_immediately_on_400():
+def test_llm_limiter_retries_408_and_any_5xx_and_fails_immediately_on_400():
     sleeps: list[float] = []
 
     async def _fake_sleep(delay: float) -> None:
@@ -77,6 +77,8 @@ def test_llm_limiter_retries_any_5xx_and_fails_immediately_on_400():
                 raise _HttpStatusError(520, "unknown edge error")
             if self.calls == 3:
                 raise _HttpStatusError(599, "network connect timeout")
+            if self.calls == 4:
+                raise _HttpStatusError(408, "request timed out")
             async for r in super().generate_content_async(llm_request, stream=stream):
                 yield r
 
@@ -84,7 +86,7 @@ def test_llm_limiter_retries_any_5xx_and_fails_immediately_on_400():
     wrapped = limiter.wrap_llm(_MixedStatusLlm(responses=[FakeLlm.text_response("ok")]), agent="Gunther")
 
     assert asyncio.run(_invoke_text(wrapped)) == "ok"
-    assert len(sleeps) == 3
+    assert len(sleeps) == 4
 
     class _BadRequestLlm(FakeLlm):
         async def generate_content_async(self, llm_request: LlmRequest, stream: bool = False):

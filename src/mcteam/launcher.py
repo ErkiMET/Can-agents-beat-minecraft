@@ -144,15 +144,12 @@ async def _ask_single_turn(agent: LlmAgent, prompt: str, *, app_name: str = "mct
     return "".join(chunks).strip()
 
 
-def make_admin_callbacks(
+def make_admin_classifier(
     admin_agent: LlmAgent,
     *,
     logger: RunLogger | None = None,
-) -> tuple[
-    Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Awaitable[IntentClassificationBatch]],
-    Callable[[str, str], Awaitable[str]],
-]:
-    """The admin model's two jobs: one batched labelling call, and writing a correction."""
+) -> Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Awaitable[IntentClassificationBatch]]:
+    """The admin model's only job: one batched labelling call per review."""
 
     async def classify(
         intents: list[dict[str, Any]],
@@ -170,16 +167,7 @@ def make_admin_callbacks(
         )
         return parse_admin_batch(reply, logger=logger)
 
-    async def write_correction(player: str, role_name: str) -> str:
-        reply = await _ask_single_turn(
-            admin_agent,
-            f"Write a short one-line whisper (<=200 chars, no leading /) reminding {player} to stay on "
-            f"their {role_name} role and naming its immediate role objective.",
-        )
-        cleaned = " ".join(reply.split()).lstrip("/")[:200]
-        return cleaned or f"Please stay on your {role_name} role."
-
-    return classify, write_correction
+    return classify
 
 
 def _dispatch_server_events(
@@ -247,6 +235,7 @@ def _make_live_llm(env: dict[str, str], temperature: float) -> BaseLlm:
         api_key=env["LEHMUS_API_KEY"],
         temperature=temperature,
         timeout=60,
+        max_retries=0,  # LlmLimiter retries and logs; hidden client retries tripled the timeout
     )
 
 
@@ -448,14 +437,12 @@ async def run_team(
             server.rcon if server is not None else (lambda _cmd: "")
         )
 
-        _admin_classify, _admin_write_correction = make_admin_callbacks(admin_agent, logger=logger)
         admin = AdminSupervisor(
             status_cache=status_cache,
             watcher=watcher,
             rcon_send=rcon_send,
             logger=logger,
-            classifier=_admin_classify,
-            correction_writer=_admin_write_correction,
+            classifier=make_admin_classifier(admin_agent, logger=logger),
             cadence_s=effective_admin_cadence,
             stop_event=stop_event,
         )

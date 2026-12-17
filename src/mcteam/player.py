@@ -8,7 +8,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from google.adk.agents import LlmAgent, RunConfig
@@ -630,6 +630,7 @@ class PlayerLoop:
             )
         self.runner = InMemoryRunner(agent=agent, app_name=app_name)
         self._session_id: str | None = None
+        self._status_is_fresh = False
 
     def current_status(self) -> Any:
         """Return the latest observed raw status payload for this bot."""
@@ -645,9 +646,9 @@ class PlayerLoop:
         max_turns: int = 8,
         max_result_chars: int = 160,
         max_current_result_chars: int = 2400,
-    ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
-        """Build a bounded before_model_callback directly wired to this loop's status, chat, and death tracker."""
-        return make_bounded_prompt_callback(
+    ) -> Callable[[CallbackContext, LlmRequest], Awaitable[LlmResponse | None]]:
+        """Build a bounded before_model_callback that refreshes this loop's status before every model call."""
+        build_prompt = make_bounded_prompt_callback(
             role=self.role,
             status_fn=self.current_status,
             notes_fn=notes_fn if notes_fn is not None else list,
@@ -657,6 +658,25 @@ class PlayerLoop:
             max_result_chars=max_result_chars,
             max_current_result_chars=max_current_result_chars,
         )
+
+        async def _before_model(callback_context: CallbackContext, llm_request: LlmRequest) -> LlmResponse | None:
+            if not self._status_is_fresh:
+                await self._refresh_status()
+            self._status_is_fresh = False  # run_turn's own fetch covers only the first call
+            return build_prompt(callback_context, llm_request)
+
+        return _before_model
+
+    async def _refresh_status(self) -> Any:
+        """Fetch this bot's status and update the loop, the shared cache and the ladder feed."""
+        raw_status = await _maybe_await(self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE))
+        status = _unwrap_tool_payload(raw_status)
+        self.latest_status = status
+        self.latest_status_snapshot = extract_status_snapshot(status)
+        self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
+        if self.on_status is not None:
+            self.on_status(self.role.bot, status)
+        return status
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
@@ -691,15 +711,8 @@ class PlayerLoop:
                 if isinstance(ev, dict):
                     self.death_tracker.record_from_event(ev)
 
-            raw_status = await _maybe_await(
-                self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE)
-            )
-            status = _unwrap_tool_payload(raw_status)
-            self.latest_status = status
-            self.latest_status_snapshot = extract_status_snapshot(status)
-            self.status_cache[self.role.bot] = {"status": status, "updated_at": time.monotonic()}
-            if self.on_status is not None:
-                self.on_status(self.role.bot, status)
+            status = await self._refresh_status()
+            self._status_is_fresh = True
 
             if self.agent.before_model_callback is not None:
                 prompt = f"Turn {turn}. Choose your next step and state your intent in the tool's rationale."

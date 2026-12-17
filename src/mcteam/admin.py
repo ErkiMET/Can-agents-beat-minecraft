@@ -252,13 +252,13 @@ def build_admin_instructions() -> str:
         "Your only job is to label each new player intent as `in_role`, `off_role`, or `detour` "
         "(a short break: fleeing danger, eating food already carried, or answering a teammate's "
         "chat request). Gathering or farming food, or any other work that belongs to another "
-        "role, is `off_role` unless a teammate asked for it.\n"
+        "role, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
+        "own role is `in_role`: wood, stone, iron or diamonds, crafting and smelting its own tools, and "
+        "food for itself.\n"
         "For intent classification, respond with strict JSON only — a single JSON object "
         "`{\"labels\": [{\"player\": ..., \"label\": ..., \"team_request\": false}]}` with no "
         "markdown fences, explanations, or surrounding prose.\n"
-        "When code triggers a drift correction, whisper only a short one-line reminder that "
-        "restates the player's role and immediate role objective. Never give coordinates, routes, "
-        "structure locations, or step-by-step micromanagement.\n\n"
+        "Code decides when to whisper a correction and sends a fixed text.\n\n"
         f"Team roles:\n{role_rows}"
     )
 
@@ -335,7 +335,7 @@ def make_admin_tools(
     """Build the admin's read-only observation tools and its single `whisper` tool.
 
     `last_whisper` (player -> send time) can be shared so the review loop checks the
-    cool-down before asking the model for whisper text.
+    cool-down before whispering.
     """
 
     if last_whisper is None:
@@ -401,7 +401,6 @@ class AdminSupervisor:
         logger: RunLogger | None = None,
         tracker: DriftTracker | None = None,
         classifier: Callable[[list[dict[str, Any]], list[str], dict[str, Any]], Any] | None = None,
-        correction_writer: Callable[[str, str], Any] | None = None,
         cadence_s: float = 60.0,
         cooldown_s: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
@@ -410,7 +409,6 @@ class AdminSupervisor:
         self.logger = logger
         self.tracker = tracker if tracker is not None else DriftTracker()
         self.classifier = classifier
-        self.correction_writer = correction_writer
         self.cadence_s = cadence_s
         self.stop_event = stop_event if stop_event is not None else asyncio.Event()
         self.instructions = build_admin_instructions()
@@ -469,16 +467,11 @@ class AdminSupervisor:
         for player in reviewed_players:
             if self._due(player):
                 role = BOT_ROLES.get(player, "")
-                text = (
-                    self.correction_writer(player, role)
-                    if self.correction_writer is not None
-                    else self._default_correction(player, role)
-                )
-                whispers.append(self._send(player, text))
+                whispers.append(self._send(player, self._default_correction(player, role)))
         return whispers
 
     async def review_once_async(self, intents: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Async variant of `review_once` supporting awaitable classifier and correction_writer."""
+        """Async variant of `review_once` supporting an awaitable classifier."""
         if not intents or self.classifier is None:
             return []
         chat_lines = self.read_team_chat()
@@ -493,12 +486,7 @@ class AdminSupervisor:
         for player in reviewed_players:
             if self._due(player):
                 role = BOT_ROLES.get(player, "")
-                if self.correction_writer is not None:
-                    maybe_text = self.correction_writer(player, role)
-                    text = await maybe_text if inspect.isawaitable(maybe_text) else maybe_text
-                else:
-                    text = self._default_correction(player, role)
-                whispers.append(self._send(player, text))
+                whispers.append(self._send(player, self._default_correction(player, role)))
         return whispers
 
     async def run(

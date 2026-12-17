@@ -317,9 +317,11 @@ def format_status_line(status: Any, death: DeathNotice | None = None) -> str:
             raw_pos = situation.get("position") if "position" in situation else situation.get("pos")
             pos_str = str(raw_pos) if raw_pos is not None else "?"
 
-        inv_items = snap["inventory"][:16]
-        if inv_items:
-            inv_str = ", ".join(f"{item['name']}x{item['count']}" for item in inv_items)
+        totals: dict[str, int] = {}
+        for item in snap["inventory"]:
+            totals[item["name"]] = totals.get(item["name"], 0) + item["count"]
+        if totals:
+            inv_str = ", ".join(f"{name}x{count}" for name, count in totals.items())
         else:
             raw_inv = situation.get("inventory")
             inv_str = raw_inv if isinstance(raw_inv, str) and raw_inv else ""
@@ -623,8 +625,13 @@ def make_bounded_prompt_callback(
         header_content = types.Content(role="user", parts=[types.Part(text=header)])
         if kept_turns:
             trimmed_contents: list[types.Content] = []
-            for turn in kept_turns[:-1]:
+            for turn in kept_turns[:-2]:
                 trimmed_contents.extend(_shorten_turn_results(turn, max_result_chars))
+            for turn in kept_turns[-2:-1]:
+                # A turn stopped at the call cap ends on a tool result the model has not read yet.
+                unread = turn[-1:] if any(p.function_response is not None for p in turn[-1].parts or []) else []
+                trimmed_contents.extend(_shorten_turn_results(turn[: len(turn) - len(unread)], max_result_chars))
+                trimmed_contents.extend(_bound_current_turn_results(unread, max_current_result_chars))
             trimmed_contents.append(header_content)
             trimmed_contents.extend(_bound_current_turn_results(kept_turns[-1], max_current_result_chars))
         else:

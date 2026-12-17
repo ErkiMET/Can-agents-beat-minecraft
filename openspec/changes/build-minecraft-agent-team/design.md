@@ -75,7 +75,7 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
   - each name is 3–16 characters of `[A-Za-z0-9_]`
   - all names are different
   - no name is `Server` or `Rcon`, a name suggesting special powers (`Admin`, `Notch`, `Herobrine`), or a Minecraft entity, block or item name
-- **The names don't say the role.** Each player's instructions list the teammates as `name = role` with any role-specific special tools in parentheses (for example `WillSmith = Miner-Smith (smelt_item, use_bucket)`), and every chat line the loop puts into a prompt carries the sender's role (decision 13).
+- **The names don't say the role.** Each player's instructions list the teammates as `name = role` with any role-specific special tools in parentheses (for example `WillSmith = Miner-Smith (use_bucket)`), and every chat line the loop puts into a prompt carries the sender's role (decision 13).
 - **Dimension-aware End-game schema gating.** The four `END_GAME` tools stay in every role's `role.tools` and `McpToolset` filter, while `before_model_callback` omits their declarations from `llm_request.config.tools` whenever the bot's observed dimension is known and not `the_end` (decision 14), avoiding Overworld/Nether schema token overhead.
 
 **Tool lists.** The rule is that the common tools are everything a solo player needs to look around, move, stay alive and do basic work. A role's own tools are the specialised actions that move the team up the ladder. Everything else about a role lives in its instructions. These are the starting lists. Task 3.1 confirms the names against the pinned host, and task 7.4 tunes them.
@@ -83,10 +83,10 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 
 | Role | Tools |
 |---|---|
-| **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `enter_nether_portal`, `enter_end_portal` |
+| **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `smelt_item`, `enter_nether_portal`, `enter_end_portal` |
 | Gatherer | none beyond the common set; its role is in its instructions (wood, food, wool and supplies for the team) |
-| Miner-Smith | `smelt_item`, `use_bucket` |
-| Portal-Nether | `smelt_item`, `use_bucket`, `build_structure`, `activate_portal` |
+| Miner-Smith | `use_bucket` |
+| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` |
 | Pearls-Navigator | `barter`, `locate_stronghold` |
 | **End game, all roles** | `destroy_end_crystal`, `shoot_dragon`, `attack_dragon_perch`, `prepare_dragon_perch` |
 
@@ -100,8 +100,12 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
   - **Sleep:** `enter_end_portal` refuses unless the bot has slept in a bed within 128 blocks during the session, which is another reason `sleep` is common.
   - **Cost:** the filter no longer stops a player from doing another role's basic work. That drift is left to the admin (decision 7). The filter still guarantees that only the right role builds and lights portals, barters or locates the stronghold.
 - **`sleep`:** the default `playersSleepingPercentage` is kept, so a night only passes when every Overworld player is asleep. The main value of the tool is setting the respawn point.
-- **`smelt_item`** belongs to the Miner-Smith and the Portal-Nether, so the Portal-Nether can smelt its own iron for flint and steel. In the first full run it had mined iron ore but could not smelt it, and no iron was ever made. Rejected: asking the Miner-Smith and falling back after no reply, because weak models track waiting badly and a promise to deliver guarantees nothing. Task 7.4, or SIM within the allowed pool, can make it common.
-- **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team. The Portal-Nether and Pearls-Navigator instructions say to use `allow_without_shield` when they have no shield.
+- **`smelt_item`** is common, so every role can smelt its own iron and cook its own food. It was first limited to the Miner-Smith and then shared with the Portal-Nether; in the run of 2026-12-17 the Pearls-Navigator held 36 raw iron and a furnace but could not smelt. Rejected: asking the Miner-Smith and falling back after no reply, because weak models track waiting badly and a promise to deliver guarantees nothing.
+- **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team and handing each one over before making the next. The Portal-Nether and Pearls-Navigator instructions say to use `allow_without_shield` when they have no shield.
+- **General game knowledge in the instructions (issue #75):** both 30-minute runs stalled at the nether portal, so the base instructions state facts that hold in every world. They contain no locations from this one.
+  - **Portal-Nether and Miner-Smith:** obsidian needs a diamond pickaxe, and diamonds are most common near Y=-58.
+  - **Pearls-Navigator:** hunt endermen by default, and barter only once the team has a nether portal.
+  - **All roles:** get food early and eat before health drops, any log or plank works in recipes, craft one item per call, and answer teammates' requests in chat.
 - **Excluded for every role:**
   - `debug_*` and `raw_action`
   - `note_save`/`note_read`, because shared notes come from our own tool (decision 6)
@@ -146,7 +150,7 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 The admin has no bot of its own. Everything it observes already comes from the orchestrator and the server log.
 - **Read tools:**
   - `read_team_chat`: public chat lines parsed from `latest.log` by the log watcher (decision 9), with the sender filter applied (decision 13). It returns at most the newest 50 unread lines, to keep the admin's prompt bounded. When older unread lines are dropped, the first line says so, as `(skipped N older lines)`; the dropped lines stay in `latest.log`.
-  - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` at the start of its turn (decision 14). It comes from an in-memory cache, together with its age. Before sending statuses to the Admin LLM, `summarize_player_status` projects each entry to a compact summary (`available`, `age_s`, `health`, `food`, `dimension`, `pos`, `on_ground`, `activity`, and top 8 `inventory` stacks), dropping large `endFight`, `nearby`, `tools`, `mobility`, and `survivalPolicy` blobs. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
+  - `read_player_status(player)`: the latest status that the player's own loop fetched with `view_status` before its last model call (decision 14). It comes from an in-memory cache, together with its age. Before sending statuses to the Admin LLM, `summarize_player_status` projects each entry to a compact summary (`available`, `age_s`, `health`, `food`, `dimension`, `pos`, `on_ground`, `activity`, and top 8 `inventory` stacks), dropping large `endFight`, `nearby`, `tools`, `mobility`, and `survivalPolicy` blobs. The admin never opens a connection to a player's host, so it can't consume a player's events or take up its action queue.
   - **Intents and actions:** the players' recent intents, tool calls and results, from the orchestrator's in-memory trace.
 - **The only acting tool is `whisper(player, text)`:**
   - **Validation, in Python first:** the name must be a teammate, the text must be one line of at most 200 characters with no leading `/`, and the per-player cool-down must have passed.
@@ -154,10 +158,10 @@ The admin has no bot of its own. Everything it observes already comes from the o
   - **What the player sees:** a whisper from `Rcon` (Minecraft 1.21.4's RCON command source).
 - **Review cadence:** the admin runs a review turn on a fixed cadence (for example every 60 s) instead of continuously.
 - **Drift detection is split between model and code:**
-  - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. The call asks for strict JSON only; `parse_admin_batch` strips markdown fences and extracts valid JSON objects or bare label lists even from prose-wrapped replies. When a reply still cannot be parsed or validated, it drops the batch and logs both a warning and a `recovery` record (`agent: "Admin"`, `reason: "admin_batch_dropped"`, `raw_len`, and a secret-redacted `<=200`-char `preview`).
+  - **Labelling:** in each review, one batched model call labels the rationale of every new player intent as `in_role`, `off_role` or `detour`. `detour` covers fleeing, eating or answering a teammate. Work a player needs for its own role is `in_role`: gathering wood, stone, iron or diamonds, crafting and smelting its own tools, and getting food for itself. The call asks for strict JSON only; `parse_admin_batch` strips markdown fences and extracts valid JSON objects or bare label lists even from prose-wrapped replies. When a reply still cannot be parsed or validated, it drops the batch and logs both a warning and a `recovery` record (`agent: "Admin"`, `reason: "admin_batch_dropped"`, `raw_len`, and a secret-redacted `<=200`-char `preview`).
   - **Why labels and not a code rule:** the tool filter already blocks out-of-role tools, so the drift that remains is visible only in what a player does with its common tools, for example the Portal-Nether player farming wheat with `collect_block`.
   - **Threshold, in code:** code keeps a sliding window of the last N labels per player and starts strict (for example M = 5 of N = 6). It allows a whisper only when at least M labels are `off_role`, no teammate chat in the window asked that player for that work, and the cool-down has passed. Erring towards silence is deliberate: a missed correction costs little, but a wrong one distracts a player that was doing the right thing.
-  - **Whisper text:** only after the threshold is met does the admin's model write the whisper text, which goes through the validation above.
+  - **Whisper text:** once the threshold is met, code sends a fixed one-line text that names the player's role and tells it to return to that role. It goes through the validation above. The model no longer writes it: in the run of 2026-12-17, 4 of 7 whispers were raw label JSON, because the same strict-JSON agent did both jobs.
   - **Logging:** labels, thresholds and the decision are logged, so drift is measurable for SIM predictions.
   - **Checking label quality:** after the smoke run, a person labels about 50 logged intents by hand. The agreement rate with the admin's labels goes into the report and is used to set M and N (task 7.4).
 - **Gate test (task 4.1):** right after the first host and RCON work, `msg <bot> test` is sent over RCON. The RCON path is used only if the bot's events in JSON mode show `channel: "whisper"` from the RCON sender.
@@ -299,14 +303,14 @@ Operators need to see where the bots are and how they move. The server stays **v
 A 30-minute run produces hundreds of turns per player, and every `view_status` or `read_recent_events` result is large. Without a bound, the small model's context fills and its quality drops long before the run ends.
 - **The loop owns event reading.** `read_recent_events` advances the bot's read cursor, so it has exactly one reader: the player loop. At the start of every turn, the loop:
   - calls `read_recent_events` once in JSON mode and filters the result (decision 13)
-  - calls `view_status` once, which also fills the admin's status cache (decision 7)
+  - calls `view_status`, which also fills the admin's status cache (decision 7). It calls it again before every later model call in the turn, because a turn can last minutes and a status from its start misleads the model
 
   The model never gets `read_recent_events` (decision 3), so a weak model can't forget to check chat, and nothing competes for the cursor.
 - Each player loop owns its prompt (`PlayerLoop` wires its own bounded `before_model_callback` directly to its status, chat and death tracker). Every turn, `before_model_callback` rebuilds `llm_request.contents` in **prefix-stable order** (`[*shortened_older_turns, header_content, *bounded_current_turn]`):
   - the system instructions: role, harness and the team list (`name = role` with special tools in parentheses)
-  - the last K tool-using prior turns (for example K = 8), with old tool results shortened to one line; completed prior turns with zero tool use are dropped before slicing so empty-reply loops cannot poison the prefix
+  - the last K tool-using prior turns (for example K = 8), with old tool results shortened to one line; if the previous turn hit the call cap, its last tool result keeps the current-turn bound instead, because the model has not read it yet; completed prior turns with zero tool use are dropped before slicing so empty-reply loops cannot poison the prefix
   - a live header placed **after** older turns (so older turns stay a stable KV cache prefix):
-    - a compact status line (`format_status_line`, backed by shared `extract_status_snapshot`): `health`, `food`, `dimension`, `position`, up to 16 inventory stacks, footing (`stance=airborne`, `in_water`, `in_lava`), clock `phase`, non-idle `activity`, and compact nearby `hostiles`, `mobs`, `players` and `drops`
+    - a compact status line (`format_status_line`, backed by shared `extract_status_snapshot`): `health`, `food`, `dimension`, `position`, the whole inventory with identical items added together, footing (`stance=airborne`, `in_water`, `in_lava`), clock `phase`, non-idle `activity`, and compact nearby `hostiles`, `mobs`, `players` and `drops`
     - the latest team notes
     - new filtered chat and whispers since the last turn, each line labelled with the sender's role
   - the current turn's messages and tool responses, with oversized current-turn tool responses bounded (`max_current_result_chars=2400`)
@@ -321,7 +325,8 @@ A 30-minute run produces hundreds of turns per player, and every `view_status` o
 ### 15. Resilience: retries, concurrency limit, reconnects
 - **LLM calls:**
   - All 7 agents share one `asyncio.Semaphore`, for example with 4 slots, around model calls, so Lehmus is not flooded.
-  - Timeouts, 429s and 5xx errors are retried with exponential backoff and jitter, up to 5 attempts.
+  - Timeouts (including status 408), 429s and 5xx errors are retried with exponential backoff and jitter, up to 5 attempts.
+  - The client's own retries are turned off (`max_retries=0`), so the 60 s timeout really is 60 s and every attempt is logged.
   - If every attempt fails for longer than a configured limit (for example 5 min), the run ends with end reason `llm_unavailable`.
 - **Malformed tool calls:** invalid JSON arguments or an unknown tool name are turned into an error result for the model, not an exception, and they are logged as `refusal`.
 - **Bots and hosts:**

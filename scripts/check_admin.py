@@ -1,7 +1,7 @@
 """Task 4.4 live test run: an off-role farmer gets exactly one corrective whisper per cool-down.
 
 Resets `server/`, starts the server and the Portal-Nether bot's host, then feeds the admin
-(live Lehmus model, the launcher's own admin callbacks) a stream of Fireboy farming intents, as if
+(live Lehmus model, the launcher's own admin classifier) a stream of Fireboy farming intents, as if
 the player had been told to farm. Over several reviews inside one cool-down window, Fireboy's
 `read_recent_events` must show exactly one whisper from `Rcon`.
 
@@ -32,7 +32,7 @@ from mcteam.admin import (
     build_admin_instructions,
 )
 from mcteam.config import load_env
-from mcteam.launcher import _make_live_llm, make_admin_callbacks
+from mcteam.launcher import _make_live_llm, make_admin_classifier
 from mcteam.log import RunLogger
 from mcteam.roles import BOTS, load_roles
 from mcteam.runtime import HostManager, ServerManager, check_no_orphans
@@ -62,8 +62,6 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
     env = load_env()
     agent = LlmAgent(name="Admin", model=_make_live_llm(env, 0.2), instruction=build_admin_instructions())
 
-    classify, write = make_admin_callbacks(agent)
-
     logger = RunLogger(log_dir / "run.jsonl")
     admin = AdminSupervisor(
         status_cache={},
@@ -71,8 +69,7 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
         rcon_send=srv.rcon,
         logger=logger,
         tracker=DriftTracker(window_n=3, threshold_m=2),
-        classifier=classify,
-        correction_writer=write,
+        classifier=make_admin_classifier(agent),
         cadence_s=CADENCE_S,
         cooldown_s=COOLDOWN_S,
     )

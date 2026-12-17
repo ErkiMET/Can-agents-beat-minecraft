@@ -29,12 +29,12 @@ Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (ob
 - **THEN** the run refuses to start and reports the tool that is outside the allowed pool
 
 #### Scenario: Out-of-role tool is refused
-- **GIVEN** the Gatherer's tool list does not include `smelt_item`
-- **WHEN** the Gatherer's model calls `smelt_item`
+- **GIVEN** the Gatherer's tool list does not include `build_structure`
+- **WHEN** the Gatherer's model calls `build_structure`
 - **THEN** the call is refused with an error naming the allowed tools, and nothing happens in the game
 
-#### Scenario: Portal-Nether smelts its own iron
-- **WHEN** the Portal-Nether player needs an iron ingot for flint and steel
+#### Scenario: Every role smelts its own iron
+- **WHEN** any player holds raw iron and needs an iron ingot
 - **THEN** `smelt_item` is among its offered tools
 
 #### Scenario: Every role can enter the End
@@ -68,11 +68,19 @@ A player SHALL execute at most one game-changing action per model response. Furt
 - **THEN** only `navigate` is executed, `collect_block` is refused, and the refusal is logged
 
 ### Requirement: Bounded player context
-Each player's conversation history SHALL stay within a fixed budget for the whole run. Older turns are dropped or summarised, and the player always keeps its role instructions, its latest status and the team notes. A single turn SHALL be limited to a fixed number of model calls.
+Each player's conversation history SHALL stay within a fixed budget for the whole run. Older turns are dropped or summarised, and the player always keeps its role instructions, its latest status and the team notes. The status SHALL be refreshed before every model call and SHALL include every item the player carries. A single turn SHALL be limited to a fixed number of model calls.
 
 #### Scenario: Long run
 - **WHEN** a player has taken several hundred turns in a run
 - **THEN** the context sent to the model is still within the budget, and the player still has its role instructions and latest status
+
+#### Scenario: Status changes during a turn
+- **WHEN** a tool call changes the player's inventory or health and the model is called again in the same turn
+- **THEN** the prompt shows the changed status
+
+#### Scenario: Result at the call limit
+- **WHEN** a turn is stopped at the call limit right after a tool result
+- **THEN** the next turn's prompt still holds that result within the limit for current results, not shortened like older ones
 
 #### Scenario: Looping turn
 - **WHEN** a player's model keeps calling tools without ending its turn

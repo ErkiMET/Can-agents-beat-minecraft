@@ -145,6 +145,13 @@
 
 - [x] 7.1 Implement the single launcher `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, with `--minutes` defaulting to 30. Follow the sequence, end conditions and teardown from design decisions 11 and 15. Verify that a full start → Ctrl-C leaves no orphan Java, Bun or Node processes, and that a 2-minute time-box ends the run with end reason `time_box`.
 - [x] 7.1a Retry a host that fails to start, up to 3 attempts with backoff. Verified with fake-process tests in `tests/test_runtime.py`; not yet seen in a live run.
+- [x] 7.1b Fix the bot interaction problems found in the two 30-minute runs (issue #75, design decisions 3, 7, 14 and 15):
+  - game knowledge and teamwork tips in the base instructions, and `smelt_item` common to all roles
+  - the status refreshed before every model call, the whole inventory shown, and a capped turn's last result kept readable
+  - a fixed whisper text, and preparation for a player's own role labelled `in_role`
+  - client retries off, and status 408 retried by our limiter
+
+  Verified with unit tests for each fix; not yet seen in a live run.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

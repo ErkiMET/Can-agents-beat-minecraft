@@ -159,6 +159,7 @@ def test_bounded_prompt_shortens_old_tool_results_to_one_line():
             types.Content(role="user", parts=[types.Part(
                 function_response=types.FunctionResponse(name="view_blocks", response={"data": long_output})
             )]),
+            types.Content(role="model", parts=[types.Part(text="Done.")]),
             types.Content(role="user", parts=[types.Part(text="Turn 2")]),
             types.Content(role="user", parts=[types.Part(
                 function_response=types.FunctionResponse(name="view_blocks", response={"data": "recent_full_output"})
@@ -427,8 +428,8 @@ def test_extract_status_snapshot_parses_real_view_status_and_mcp_envelope():
     assert empty["inventory"] == []
 
 
-def test_format_status_line_keeps_prefix_caps_16_stacks_and_shows_footing_and_nearby():
-    stacks = [{"name": f"item_{i}", "count": i + 1} for i in range(18)]
+def test_format_status_line_keeps_prefix_sums_all_stacks_and_shows_footing_and_nearby():
+    stacks = [{"name": f"item_{i}", "count": i + 1} for i in range(18)] + [{"name": "item_0", "count": 64}]
     status = {
         "situation": {
             "dimension": "overworld",
@@ -452,9 +453,8 @@ def test_format_status_line_keeps_prefix_caps_16_stacks_and_shows_footing_and_ne
     }
     line = format_status_line(status)
     assert line.startswith("Status: health=19 food=14 dim=overworld pos=(-45.5,70,9.5) inv=[")
-    assert "item_0x1" in line
-    assert "item_15x16" in line
-    assert "item_16x17" not in line
+    assert "item_0x65," in line and line.count("item_0x") == 1
+    assert "item_17x18]" in line
     assert "stance=airborne" in line
     assert "phase=night" in line
     assert "activity=" not in line  # idle is omitted
@@ -475,6 +475,27 @@ def test_format_status_line_keeps_prefix_caps_16_stacks_and_shows_footing_and_ne
     swim_line = format_status_line(swimming)
     assert "stance=airborne" not in swim_line
     assert "in_water=true" in swim_line
+
+
+def test_bounded_prompt_keeps_unread_last_result_of_capped_turn():
+    def turn(text: str, *results: str) -> list[types.Content]:
+        return [types.Content(role="user", parts=[types.Part(text=text)])] + [
+            types.Content(role="user", parts=[types.Part(
+                function_response=types.FunctionResponse(name="view_blocks", response={"data": r * 300})
+            )])
+            for r in results
+        ]
+
+    cb = make_bounded_prompt_callback(
+        role=_gatherer(), status_fn=lambda: None, notes_fn=list, chat_fn=list, max_result_chars=50
+    )
+    # Turns 1 and 2 were both stopped at the call cap, so each ends on a tool result.
+    req = LlmRequest(contents=[*turn("Turn 1", "a"), *turn("Turn 2", "b", "c"), *turn("Turn 3")])
+    cb(cast(Any, SimpleNamespace(invocation_id="inv-1")), req)
+
+    responses = [p.function_response.response for c in req.contents for p in c.parts or [] if p.function_response]
+    assert [set(r or {}) for r in responses] == [{"summary"}, {"summary"}, {"data"}]
+    assert (responses[2] or {})["data"] == "c" * 300
 
 
 def test_bounded_prompt_prefix_cache_ordering_places_older_turns_before_live_header():

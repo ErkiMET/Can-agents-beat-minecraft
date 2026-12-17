@@ -5,15 +5,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from google.adk.models import LlmRequest
+from google.genai import types
 
 from mcteam.__main__ import main as cli_main
 from mcteam.fakes import FakeLlm
-from mcteam.launcher import RunResult, run_team
+from mcteam.launcher import RunResult, _make_live_llm, run_team
 from mcteam.roles import BOTS
 
 
@@ -634,3 +638,36 @@ def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
     # Second review with prose-wrapped JSON parsed cleanly and recorded drift.
     drifts = [r for r in records if r["type"] == "drift" and r.get("player") == "Gunther"]
     assert drifts
+
+
+def test_live_llm_sends_one_request_per_attempt() -> None:
+    requests: list[str] = []
+
+    class _Failing(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Failing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        llm = _make_live_llm({"MODEL": "fake", "LEHMUS_BASE_URL": url, "LEHMUS_API_KEY": "unused"}, 0.2)
+        request = LlmRequest(contents=[types.Content(role="user", parts=[types.Part(text="hi")])])
+
+        async def _call() -> None:
+            async for _ in llm.generate_content_async(request):
+                pass
+
+        with pytest.raises(Exception):  # noqa: B017 - any client error; the request count is what matters
+            asyncio.run(_call())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(requests) == 1
