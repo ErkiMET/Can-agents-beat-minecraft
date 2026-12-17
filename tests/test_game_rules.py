@@ -43,8 +43,11 @@ DATA: dict[str, Any] = {
     "tags/block/needs_stone_tool": {"values": ["minecraft:iron_ore"]},
     "tags/block/needs_iron_tool": {"values": ["minecraft:diamond_ore"]},
     "tags/block/needs_diamond_tool": {"values": ["minecraft:obsidian"]},
+    "tags/block/base_stone_overworld": {"values": ["minecraft:stone"]},
+    "tags/block/coal_ores": {"values": ["minecraft:coal_ore"]},
     "tags/block/mineable/pickaxe": {
-        "values": ["minecraft:iron_ore", "minecraft:diamond_ore", "minecraft:obsidian", "minecraft:coal_ore", "minecraft:stone"]
+        "values": ["minecraft:iron_ore", "minecraft:diamond_ore", "minecraft:obsidian", "minecraft:coal_ore", "minecraft:stone",
+                   "minecraft:rail"]
     },
     "recipe/furnace": _shaped("furnace", ["###", "# #", "###"], {"#": "#minecraft:stone_crafting_materials"}),
     "recipe/shield": _shaped(
@@ -222,6 +225,9 @@ def test_mistyped_items_do_not_crash(rules: GameRules, items: Any):
 @pytest.mark.skipif(not jar_path(Path(".")).exists(), reason="needs the server jar from prepare-world")
 def test_ingot_and_ore_rules_on_the_real_jar():
     real = GameRules.load(jar_path(Path(".")))
+    assert real.refuse_block("deepslate_coal_ore", {}) and real.refuse_block("netherrack", {})
+    assert len(real.stone_blocks) == 13 and real.stone_blocks <= real.pickaxe_blocks
+    assert real.refuse_block("rail", {}) is None and real.refuse_block("lantern", {}) is None
     for metal in ("iron", "gold"):
         text = real.craft_error([(f"{metal}_ingot", 1)], {})
         assert text == f"Not crafted. {metal}_ingot: smelt raw_{metal}. Use smelt_item."
@@ -254,7 +260,20 @@ def test_refuse_block_needs_a_good_enough_pickaxe(rules: GameRules):
     assert refusal is not None and "needs a diamond or netherite pickaxe" in refusal
     assert rules.refuse_block("obsidian", {"diamond_pickaxe": 1}) is None
     assert rules.refuse_block("obsidian", None) is None
-    assert rules.refuse_block("stone", {}) is None
+
+
+def test_refuse_block_sends_a_player_without_a_pickaxe_to_craft_one(rules: GameRules):
+    for block in ("stone", "minecraft:coal_ore", "cobblestone"):
+        refusal = rules.refuse_block(block, {"oak_log": 8})
+        assert refusal is not None and "Craft a wooden_pickaxe first" in refusal
+    ore = rules.refuse_block("obsidian", {})
+    assert ore is not None and "needs a diamond or netherite pickaxe" in ore and "Craft a wooden_pickaxe first" in ore
+    assert "wooden_pickaxe" not in (rules.refuse_block("obsidian", {"iron_pickaxe": 1}) or "")
+    for pickaxe in ("wooden_pickaxe", "golden_pickaxe"):
+        assert rules.refuse_block("stone", {pickaxe: 1}) is None
+    assert rules.refuse_block("stone", None) is None
+    assert rules.refuse_block("rail", {}) is None  # drops without a pickaxe
+    assert rules.refuse_block("dirt", {}) is None
 
 
 def test_carried_items_tells_empty_from_unknown():

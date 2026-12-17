@@ -209,6 +209,17 @@ A request for a mob drop SHALL be refused in code when that mob cannot drop the 
 - **WHEN** a player calls `collect_mob_drop` for a bow from a skeleton
 - **THEN** the call goes through, because no mob's drop data lists a bow
 
+### Requirement: Stone is refused without a pickaxe
+A request to collect a stone-type block SHALL be refused in code when the player is known to carry no pickaxe. The refusal SHALL say to craft a wooden pickaxe first. When the inventory is unknown, the call SHALL go through.
+
+#### Scenario: Stone without a pickaxe
+- **WHEN** a player known to carry no pickaxe calls `collect_block` for stone
+- **THEN** the call is refused, and the message says to craft a wooden pickaxe first
+
+#### Scenario: Blocks that drop without a pickaxe stay allowed
+- **WHEN** a player known to carry no pickaxe calls `collect_block` for a rail
+- **THEN** the call goes through
+
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove:
 - every public chat message whose sender is not one of the four player bots

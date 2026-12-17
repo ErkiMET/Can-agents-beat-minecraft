@@ -67,6 +67,7 @@ class GameRules:
     open_mobs: set[str] = field(default_factory=set)  # mobs whose table points outside the entity tables
     tiers: dict[str, str] = field(default_factory=dict)  # block -> weakest pickaxe that works
     pickaxe_blocks: frozenset[str] = frozenset()
+    stone_blocks: frozenset[str] = frozenset()  # drop nothing without a pickaxe, and any pickaxe works
     planks: frozenset[str] = frozenset()
     logs: frozenset[str] = frozenset()
 
@@ -119,12 +120,17 @@ class GameRules:
     def refuse_block(self, block: Any, carried: Mapping[str, int] | None) -> str | None:
         """Why the carried pickaxes can't harvest this block, or None."""
         block = _short(block)
-        if block not in self.tiers or carried is None:
+        if carried is None or block not in self.stone_blocks | self.tiers.keys():
             return None
+        advice = ""
+        if not any(n and name.endswith("_pickaxe") for name, n in carried.items()):
+            advice = ". Craft a wooden_pickaxe first: 3 logs of any kind are enough for it and a crafting table"
+        if block not in self.tiers:
+            return f"you carry no pickaxe, so you can't mine {block}{advice}" if advice else None
         good = _PICKAXES[_PICKAXES.index(self.tiers[block]):]
         if any(carried.get(f"{tier}_pickaxe") for tier in good):
             return None
-        return f"you carry no pickaxe that can mine {block}; it needs {self._pickaxes(block)}"
+        return f"you carry no pickaxe that can mine {block}; it needs {self._pickaxes(block)}{advice}"
 
     def craft_error(
         self, items: Iterable[tuple[str, int]], carried: Mapping[str, int] | None, needs_table: bool = False
@@ -197,6 +203,9 @@ def _read(archive: zipfile.ZipFile) -> GameRules:
     for tier in ("stone", "iron", "diamond"):
         rules.tiers |= dict.fromkeys(tag("block", f"needs_{tier}_tool"), tier)
     rules.pickaxe_blocks = frozenset(tag("block", "mineable/pickaxe"))
+    # Not all of mineable/pickaxe: rails, lanterns and others there also drop without one.
+    stone_tags = ("base_stone_overworld", "base_stone_nether", "coal_ores")
+    rules.stone_blocks = frozenset({"cobblestone", "cobbled_deepslate"}.union(*(tag("block", t) for t in stone_tags)))
 
     def ingredient(raw: Any) -> Ingredient:
         options = raw if isinstance(raw, list) else [raw]
