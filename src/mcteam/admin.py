@@ -251,8 +251,8 @@ def build_admin_instructions() -> str:
         "You are the Admin supervisor. You never play, move, or issue game commands.\n"
         "Your only job is to label each new player intent as `in_role`, `off_role`, or `detour` "
         "(a short break: fleeing danger, eating food already carried, or answering a teammate's "
-        "chat request). Gathering or farming food, or any other work that belongs to another "
-        "role, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
+        "chat request). Work that belongs to another role, such as gathering food for the team when "
+        "the player is not the Gatherer, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
         "own role is `in_role`: wood, stone, iron or diamonds, crafting and smelting its own tools, and "
         "food for itself.\n"
         "For intent classification, respond with strict JSON only — a single JSON object "
@@ -444,6 +444,8 @@ class AdminSupervisor:
         reviewed_players: list[str] = []
         for item in items:
             player = item.player if isinstance(item, IntentLabel) else item["player"]
+            if player not in TEAM_BOTS:
+                continue  # a role name or other slip by the model, which could never be whispered
             label = item.label if isinstance(item, IntentLabel) else item["label"]
             team_request = (
                 item.team_request if isinstance(item, IntentLabel) else bool(item.get("team_request", False))

@@ -104,7 +104,9 @@ def _unwrap_status_dict(raw_status: Any) -> dict[str, Any] | None:
 def carried_items(raw_status: Any) -> Counter[str] | None:
     """Count the items a status says the bot carries, or None when it holds no inventory."""
     situation = _unwrap_status_dict(raw_status)
-    if situation is None or situation.get("inventory") is None:
+    inventory = situation.get("inventory") if situation is not None else None
+    stacks = inventory.get("stacks") if isinstance(inventory, dict) else inventory
+    if not isinstance(stacks, list):
         return None
     carried: Counter[str] = Counter()
     for stack in extract_status_snapshot(raw_status)["inventory"]:

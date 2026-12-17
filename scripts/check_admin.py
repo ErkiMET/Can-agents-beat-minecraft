@@ -62,14 +62,14 @@ async def _check(srv: ServerManager, port: int, log_dir: Path) -> int:
     env = load_env()
     agent = LlmAgent(name="Admin", model=_make_live_llm(env, 0.2), instruction=build_admin_instructions())
 
-    logger = RunLogger(log_dir / "run.jsonl")
+    logger = RunLogger(log_dir / "run.jsonl", secrets=[env["LEHMUS_API_KEY"], env.get("RCON_PASSWORD", "")])
     admin = AdminSupervisor(
         status_cache={},
         watcher=ServerLogWatcher(srv.server_dir / "logs" / "latest.log"),
         rcon_send=srv.rcon,
         logger=logger,
         tracker=DriftTracker(window_n=3, threshold_m=2),
-        classifier=make_admin_classifier(agent),
+        classifier=make_admin_classifier(agent, logger=logger),
         cadence_s=CADENCE_S,
         cooldown_s=COOLDOWN_S,
     )

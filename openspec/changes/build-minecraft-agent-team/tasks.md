@@ -155,7 +155,7 @@
 - [x] 7.1c Add the rule lookup (issue #75, design decision 17, uses 1 and 2):
   - read recipes, entity loot tables and the tags they need from the local server jar, and nothing else from it
   - add rule lines to results when an intent or item argument names a known item, with the limits from decision 17
-  - replace the two unclear crafting errors with the recipe, what is carried and what is missing
+  - replace the two unclear crafting errors with the recipe and what is missing
   - log `rules_shown`, and document it in `docs/run-log.md`
   - change the Pearls-Navigator instructions to hunt an enderman whenever one is near
 
@@ -182,6 +182,14 @@
   - mob and drop names with spaces or hyphens are checked like the game host reads them
 
   Verify with a unit test for each fix, and check the ingot and ore rules against the real server jar when it is present.
+- [x] 7.1i Fix the remaining problems from the review of PR #76 (issue #75, design decisions 7 and 17):
+  - the admin ignores labels for names that are not player bots
+  - the admin instructions separate gathering food for the team from getting food for oneself
+  - an inventory in an unknown format counts as unknown, not as empty
+  - nugget and wool rules name the right ingredient, a craft of several items counts each carried item once, and names with `minecraft:` do not repeat a recipe
+  - `scripts/check_admin.py` redacts secrets and logs dropped label batches
+
+  Verify with a unit test for each code fix, with nuggets, wool and a two-item craft checked on the real server jar when it is present, and with tests that rule lines survive a shortened result, that a craft failing through `wait_for_action` is explained, and that a dry run with a small jar refuses a block using the bot's own inventory.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

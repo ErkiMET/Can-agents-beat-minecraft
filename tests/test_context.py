@@ -771,6 +771,7 @@ def test_bounded_prompt_hoists_nested_async_and_sync_status_and_error_past_trunc
     huge_hunt = [{"step": i, "entityId": 100 + i, "note": "tracking mob across chunk"} for i in range(60)]
     long_error = "[HUNT_APPROACH_STOPPED] Target escaped behind cliff " + ("detail " * 50)
     async_envelope = {
+        "rules": "string: dropped by spider",
         "state": "settled",
         "wakeReason": "settled",
         "actionId": "act-hunt-1",
@@ -822,6 +823,7 @@ def test_bounded_prompt_hoists_nested_async_and_sync_status_and_error_past_trunc
     bounded_async = responses[0]
     assert bounded_async is not None
     assert bounded_async["truncated"] is True
+    assert bounded_async["rules"] == "string: dropped by spider"
     assert bounded_async["state"] == "settled"
     assert bounded_async["actionId"] == "act-hunt-1"
     assert bounded_async["action"] == "collect_mob_drop"

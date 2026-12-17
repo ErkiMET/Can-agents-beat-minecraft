@@ -387,10 +387,32 @@ def test_batch_accepts_null_team_request_from_model() -> None:
     assert batch.labels[0].team_request is False
 
 
-def test_admin_instructions_say_farming_food_is_not_a_detour() -> None:
-    assert "Gathering or farming food, or any other work that belongs to another role, is `off_role`" in (
-        build_admin_instructions().replace("\n", " ")
+def test_labels_for_unknown_names_are_ignored(tmp_path: Path) -> None:
+    logger = RunLogger(tmp_path / "run.jsonl")
+    rcon_calls: list[str] = []
+    names = ["Portal-Nether", "Fireboy (Portal-Nether)", "Gunther"]
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=rcon_calls.append,
+        logger=logger,
+        tracker=DriftTracker(window_n=1, threshold_m=1),
+        classifier=lambda intents, chat, statuses: [{"player": n, "label": "off_role"} for n in names],
+        clock=lambda: 5.0,
     )
+    supervisor.review_once([{"player": "Fireboy", "rationale": "harvest wheat"}])
+    logger.close()
+    records = _read_jsonl(tmp_path / "run.jsonl")
+    assert [r["player"] for r in records if r["type"] == "drift"] == ["Gunther"]
+    assert not [r for r in records if r["type"] == "refusal"]
+    assert len(rcon_calls) == 1
+
+
+def test_admin_instructions_separate_team_food_from_own_food() -> None:
+    text = build_admin_instructions()
+    assert "such as gathering food for the team when the player is not the Gatherer, is `off_role`" in text
+    assert "food for itself" in text
+    assert "Gathering or farming food" not in text
 
 
 def test_admin_instructions_say_preparing_for_own_role_is_in_role() -> None:

@@ -151,17 +151,23 @@ class GameRules:
         # Sticks and planks are made from logs along the way, so missing wood is counted in logs.
         sticks = planks = logs = 0
         short = []
-        for ingredient, n in need.items():
+        # Exact items first, so that "planks (any kind)" can't claim the oak planks a door needs.
+        for ingredient, n in sorted(need.items(), key=lambda kv: len(kv[0].members)):
             if ingredient.members == {"stick"}:
                 sticks += n
             elif ingredient.members == self.planks:
                 planks += n
             elif ingredient.members == self.logs:
                 logs += n
-            elif (gap := n - sum(have[m] for m in ingredient.members)) > 0:
-                if ingredient.members <= self.planks:
+            else:
+                for member in ingredient.members:
+                    used = min(have[member], n)
+                    have[member] -= used
+                    n -= used
+                if n and ingredient.members <= self.planks:
                     return None  # one wood's planks may come from carried logs, which the original error handles
-                short.append(f"{gap} {ingredient.label}")
+                if n:
+                    short.append(f"{n} {ingredient.label}")
         planks += 4 * needs_table + 2 * math.ceil(max(0, sticks - have["stick"]) / 4)
         logs += math.ceil(max(0, planks - sum(have[m] for m in self.planks)) / 4)
         if (gap := logs - sum(have[m] for m in self.logs)) > 0:
@@ -204,6 +210,8 @@ def _read(archive: zipfile.ZipFile) -> GameRules:
             label = "logs (any kind)"
         elif len(members) <= 3:
             label = " or ".join(dict.fromkeys(ordered))
+        elif isinstance(raw, list):  # listed wool colours share only their last word
+            label = f"{ordered[0].rsplit('_', 1)[-1]} (any kind)"
         else:
             label = f"{_short(options[0]).lstrip('#').removeprefix('minecraft:')} (any kind)"
         return Ingredient(label, members)
@@ -213,6 +221,8 @@ def _read(archive: zipfile.ZipFile) -> GameRules:
         key = path.removeprefix(_DATA).removesuffix(".json")
         raw = load(key)
         kind = _short(raw.get("type"))
+        if kind == "smelting" and isinstance(raw["ingredient"], list):
+            continue  # melting tools and armor down to a nugget
         if kind == "smelting":
             result, source = _short(raw["result"]["id"]), ingredient(raw["ingredient"]).label
             # Ores are better mined for their raw drop, and "smelt cobblestone" is no way to find stone.
@@ -227,7 +237,7 @@ def _read(archive: zipfile.ZipFile) -> GameRules:
                     needs[ingredient(raw["key"][symbol])] += n
             else:
                 needs.update(ingredient(i) for i in raw["ingredients"])
-            if makes == 9 and sum(needs.values()) == 1:
+            if makes == 9 and sum(needs.values()) == 1 and not result.endswith("_nugget"):
                 continue  # unpacking a storage block
             # An item can have several recipes (dyeing a bed); the one named after it is the basic one.
             rank = 2 if key == f"recipe/{result}" else int(key.startswith(f"recipe/{result}"))
@@ -278,7 +288,7 @@ class RuleHints:
         text = str(args.get("rationale") or "").lower().replace("_", " ")
         items = [_short(n) for n in named if n and _short(n) not in {"stick", *self.rules.planks}]
         items += [self._names[m] for m in self._pattern.findall(text)]
-        now, skipped, lines = self._clock(), set(skip), []
+        now, skipped, lines = self._clock(), {_short(s) for s in skip}, []
         for item in dict.fromkeys(items):
             if len(lines) == MAX_RULES_PER_RESULT:
                 break

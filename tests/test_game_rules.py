@@ -70,6 +70,22 @@ DATA: dict[str, Any] = {
         "type": "minecraft:smelting", "ingredient": "minecraft:raw_iron", "result": {"id": "minecraft:iron_ingot"},
     },
     "recipe/iron_ingot_from_nuggets": _shaped("iron_ingot", ["###", "###", "###"], {"#": "minecraft:iron_nugget"}),
+    "recipe/iron_nugget": {
+        "type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:iron_ingot"],
+        "result": {"id": "minecraft:iron_nugget", "count": 9},
+    },
+    "recipe/iron_nugget_from_smelting": {
+        "type": "minecraft:smelting", "ingredient": ["minecraft:iron_pickaxe", "minecraft:iron_axe"],
+        "result": {"id": "minecraft:iron_nugget"},
+    },
+    "recipe/dye_red_wool": {
+        "type": "minecraft:crafting_shapeless",
+        "ingredients": ["minecraft:red_dye", [f"minecraft:{c}_wool" for c in ("black", "blue", "brown", "cyan")]],
+        "result": {"id": "minecraft:red_wool"},
+    },
+    "recipe/piston": _shaped("piston", ["TTT", "#X#", "#R#"], {
+        "T": "#minecraft:planks", "#": "minecraft:cobblestone", "X": "minecraft:iron_ingot", "R": "minecraft:redstone",
+    }),
     "loot_table/entities/spider": _loot("string", "spider_eye"),
     "loot_table/entities/sheep": _loot("mutton", nested="minecraft:entities/sheep/white"),
     "loot_table/entities/sheep/white": _loot("white_wool"),
@@ -98,6 +114,9 @@ def test_rule_lines_cover_crafting_smelting_drops_and_tools(rules: GameRules):
     assert rules.line("diamond") == "diamond: mine diamond_ore with an iron, diamond or netherite pickaxe"
     assert rules.line("coal") == "coal: mine coal_ore with any pickaxe"
     assert rules.line("dirt") is None
+    # Not "smelt iron_pickaxe", and not one wool colour.
+    assert rules.line("iron_nugget") == "iron_nugget: 1 iron_ingot (makes 9)"
+    assert rules.line("red_wool") == "red_wool: 1 red_dye + 1 wool (any kind)"
 
 
 def test_chest_loot_is_never_read(rules: GameRules):
@@ -166,6 +185,22 @@ def test_craft_error_unknown_item_or_inventory_keeps_original(rules: GameRules):
     assert rules.craft_error([("shield", 1)], None) is None
 
 
+def test_craft_error_counts_each_carried_item_once(rules: GameRules):
+    carried = {"cobblestone": 5, "iron_ingot": 1, "redstone": 1, "oak_planks": 3}
+    for batch in ([("furnace", 1), ("piston", 1)], [("piston", 1), ("furnace", 1)]):
+        text = rules.craft_error(batch, carried)
+        assert text is not None and text.endswith("You are missing: 7 cobblestone or blackstone.")
+    # The door takes all 6 oak planks, so none are left for the shield.
+    text = rules.craft_error([("shield", 1), ("oak_door", 1)], {"oak_planks": 6, "iron_ingot": 1})
+    assert text is not None and text.endswith("You are missing: 2 logs of any kind.")
+    assert carried["cobblestone"] == 5
+
+
+def test_explained_craft_is_not_repeated_for_a_prefixed_name(rules: GameRules):
+    args = {"items": [{"item_name": "minecraft:shield"}]}
+    assert RuleHints(rules).for_call(args, skip=["minecraft:shield"]) == []
+
+
 def test_craft_error_sends_ingots_to_smelting_not_nuggets(rules: GameRules):
     text = rules.craft_error([("iron_ingot", 3)], {"raw_iron": 3})
     assert text == "Not crafted. iron_ingot: smelt raw_iron. Use smelt_item."
@@ -195,6 +230,10 @@ def test_ingot_and_ore_rules_on_the_real_jar():
     for item in ("diamond", "raw_iron", "raw_gold", "raw_copper"):
         assert RuleHints(real).for_call({"rationale": f"Mine {item}"}) == [real.line(item)]
     assert real.refuse_drop("sheep", "ender pearl") is not None
+    assert real.line("iron_nugget") == "iron_nugget: 1 iron_ingot (makes 9)"
+    assert "wool (any kind)" in (real.line("red_wool") or "") and "black_wool" not in (real.line("red_wool") or "")
+    text = real.craft_error([("furnace", 1), ("piston", 1)], {"cobblestone": 5, "iron_ingot": 1, "redstone": 1, "oak_log": 1})
+    assert text is not None and text.endswith("You are missing: 7 cobblestone or blackstone or cobbled_deepslate.")
 
 
 def test_refuse_drop_reads_names_like_the_game_host(rules: GameRules):
@@ -224,10 +263,12 @@ def test_carried_items_tells_empty_from_unknown():
     assert carried_items({"situation": {"inventory": {"stacks": []}}}) == Counter()
     assert carried_items({"situation": {"vitals": {"health": 20}}}) is None
     assert carried_items(None) is None
+    for unreadable in ("diamond_pickaxe x1", {}, {"stacks": "diamond_pickaxe"}):
+        assert carried_items({"situation": {"inventory": unreadable}}) is None
 
 
 def _smith() -> Role:
-    tools = frozenset({"collect_block", "collect_mob_drop", "craft_item"})
+    tools = frozenset({"collect_block", "collect_mob_drop", "craft_item", "wait_for_action"})
     return Role("Miner-Smith", "WillSmith", 25576, "Craft.", tools)
 
 
@@ -250,7 +291,13 @@ def test_guards_refuse_impossible_collection_and_log_the_reason(tmp_path: Path, 
     assert [r["reason"] for r in recs if r["type"] == "refusal"] == ["impossible_source", "tool_tier"]
 
 
-def test_model_sees_clear_error_while_log_keeps_the_original(tmp_path: Path, rules: GameRules):
+@pytest.mark.parametrize(
+    ("tool", "tool_args"),
+    [("craft_item", {"items": [{"item_name": "shield", "count": 1}]}), ("wait_for_action", {"action_id": "act-1"})],
+)
+def test_model_sees_clear_error_while_log_keeps_the_original(
+    tmp_path: Path, rules: GameRules, tool: str, tool_args: dict[str, Any]
+):
     original = "[CRAFT_PLAN_UNAVAILABLE] could not produce concrete plans for: shield."
     raw = {
         "isError": True,
@@ -264,6 +311,9 @@ def test_model_sees_clear_error_while_log_keeps_the_original(tmp_path: Path, rul
     def craft_item(items: list[dict[str, Any]], rationale: str = "", **kwargs: Any) -> dict[str, Any]:
         return raw
 
+    def wait_for_action(action_id: str, rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return raw
+
     seen: list[Any] = []
 
     class _Llm(FakeLlm):
@@ -274,11 +324,11 @@ def test_model_sees_clear_error_while_log_keeps_the_original(tmp_path: Path, rul
                 yield r
 
     role, logger = _smith(), RunLogger(tmp_path / "run.jsonl")
-    args = {"items": [{"item_name": "shield", "count": 1}], "rationale": "Shield first, then a furnace"}
+    args = {**tool_args, "rationale": "Shield first, then a furnace"}
     agent = create_player_agent(
         role,
-        model=_Llm(responses=[FakeLlm.tool_call_response("craft_item", args), FakeLlm.text_response("ok")]),
-        tools=[craft_item],
+        model=_Llm(responses=[FakeLlm.tool_call_response(tool, args), FakeLlm.text_response("ok")]),
+        tools=[craft_item, wait_for_action],
         guards=make_player_guards(role, logger),
         logger=logger,
         rules=rules,

@@ -154,7 +154,7 @@ The system SHALL look up recipes, smelting, mob drops and tool requirements in t
 
 #### Scenario: Crafting fails for a missing ingredient
 - **WHEN** a player without iron tries to craft a shield
-- **THEN** the error it sees names any planks and one iron ingot, what it carries and what is missing, while the run log keeps the original error
+- **THEN** the error it sees names any planks and one iron ingot and what is missing, while the run log keeps the original error
 
 #### Scenario: Server data is missing
 - **WHEN** a dry run starts on a machine without the server jar
