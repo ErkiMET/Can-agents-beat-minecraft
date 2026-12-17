@@ -475,6 +475,10 @@ def test_format_status_line_keeps_prefix_sums_all_stacks_and_shows_footing_and_n
     swim_line = format_status_line(swimming)
     assert "stance=airborne" not in swim_line
     assert "in_water=true" in swim_line
+    assert "inv=" not in swim_line  # unknown inventory is never called empty
+
+    nothing = {"situation": {**swimming["situation"], "inventory": {"usedSlots": 0, "freeSlots": 36, "stacks": []}}}
+    assert "inv=[empty]" in format_status_line(nothing)
 
 
 def test_bounded_prompt_keeps_unread_last_result_of_capped_turn():

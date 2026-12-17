@@ -30,7 +30,7 @@ from mcteam.admin import (
     parse_admin_batch,
 )
 from mcteam.config import load_env
-from mcteam.context import DeathTracker, carried_items
+from mcteam.context import DeathTracker, carried_items, extract_status_snapshot
 from mcteam.fakes import FakeLlm, make_scripted_responses
 from mcteam.game_rules import GameRules, jar_path
 from mcteam.guards import make_player_guards
@@ -401,6 +401,9 @@ async def run_team(
             def _carried(bot: str = role.bot) -> Any:
                 return carried_items(status_cache.get(bot, {}).get("status"))
 
+            def _dimension(bot: str = role.bot) -> str | None:
+                return extract_status_snapshot(status_cache.get(bot, {}).get("status"))["dimension"]
+
             guards = make_player_guards(role, logger, on_intent=_record_intent, rules=rules, carried_fn=_carried)
             note_save, note_read = make_note_tools(notes, role.bot, logger=None)
             player_llm = _build_llm(role.bot, _make_dry_run_player_llm)
@@ -415,6 +418,7 @@ async def run_team(
                 logger=logger,
                 rules=rules,
                 carried_fn=_carried,
+                dimension_fn=_dimension,
             )
             player_agents[role.bot] = agent
 

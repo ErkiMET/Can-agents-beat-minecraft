@@ -37,6 +37,7 @@ BOT_TO_ROLE: dict[str, str] = {bot: role for role, bot in BOTS.items()}
 DEFAULT_WAIT_TIMEOUT_MS = 30_000
 DEFAULT_MAX_WAIT_TIMEOUT_MS = 60_000
 MAX_MARKDOWN_CONTENT_CHARS = 1500
+COBBLESTONE_SWAP_NOTE = "this call mines stone, not cobblestone blocks: stone drops cobblestone and is safer to find"
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
 
@@ -484,6 +485,7 @@ def create_player_agent(
     logger: RunLogger | None = None,
     rules: GameRules | None = None,
     carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
+    dimension_fn: Callable[[], str | None] = lambda: None,
 ) -> LlmAgent:
     """Create an ADK LlmAgent for a player role with guards, async action wrapper, and call/result logging."""
     wrapper = async_wrapper or AsyncActionWrapper()
@@ -495,6 +497,7 @@ def create_player_agent(
 
     if run_logger is not None:
         executed_calls: set[str] = set()
+        swapped_calls: set[str] = set()
         hints = RuleHints(rules) if rules else None
 
         def _call_key(tool_name: str, tool_context: Any) -> str:
@@ -503,7 +506,19 @@ def create_player_agent(
 
         def _log_tool_call(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
             tool_name = getattr(tool, "name", None) or str(tool)
-            executed_calls.add(_call_key(tool_name, tool_context))
+            key = _call_key(tool_name, tool_context)
+            executed_calls.add(key)
+            extra: dict[str, Any] = {}
+            # Natural cobblestone is mostly spawner-room walls; stone is everywhere and drops the same item.
+            if (
+                tool_name == "collect_block"
+                and str(args.get("block_name")).strip().lower().removeprefix("minecraft:") == "cobblestone"
+                and all(args.get(axis) is None for axis in "xyz")
+                and str(dimension_fn()).lower().removeprefix("minecraft:") == "overworld"
+            ):
+                args["block_name"] = "stone"
+                swapped_calls.add(key)
+                extra["requested_block"] = "cobblestone"
             run_logger.log(
                 "tool_call",
                 player=role.bot,
@@ -511,6 +526,7 @@ def create_player_agent(
                 tool=tool_name,
                 args=dict(args) if isinstance(args, dict) else args,
                 call_id=getattr(tool_context, "function_call_id", None),
+                **extra,
             )
             return None
 
@@ -534,6 +550,8 @@ def create_player_agent(
             err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
+            lines = [COBBLESTONE_SWAP_NOTE] if key in swapped_calls else []
+            swapped_calls.discard(key)
             if hints is not None and rules is not None and tool_name not in NOTE_TOOLS:
                 explained: list[str] = []
                 if extract_tool_error_code(tool_response) in CRAFT_ERROR_CODES:
@@ -544,11 +562,11 @@ def create_player_agent(
                     if why is not None:
                         override = {"state": "settled", "code": "CRAFT_MATERIALS_MISSING", "error": why}
                         explained = [name for name, _ in crafts]
-                lines = hints.for_call(args, skip=explained)
-                if lines:
-                    fields["rules_shown"] = lines
-                    shown = override if override is not None else tool_response
-                    override = {"rules": "; ".join(lines), **(shown if isinstance(shown, dict) else {"result": shown})}
+                lines += hints.for_call(args, skip=explained)
+            if lines:
+                fields["rules_shown"] = lines
+                shown = override if override is not None else tool_response
+                override = {"rules": "; ".join(lines), **(shown if isinstance(shown, dict) else {"result": shown})}
             run_logger.log("tool_result", **fields)
             return override
 

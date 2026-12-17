@@ -169,6 +169,11 @@
 
   Verify with unit tests for each role's next step before and after its own steps, for a chest placement, for a message arriving mid-turn and expiring, and that a whisper never holds coordinates.
 - [ ] 7.1f Add the shared chest and safe handover (design decision 18): the handover instructions, and the `in_a_hole` refusal. Verify with unit tests that ingots are refused and dirt is allowed. Then run 10 minutes with SIM off, and record whether the chest was placed and whether any item changed hands.
+- [ ] 7.1g Mine stone for cobblestone and state an empty inventory (issue #75, design decisions 14 and 17, use 4):
+  - swap `cobblestone` for `stone` in `collect_block` in the Overworld, tell the player, and log `requested_block`
+  - show `inv=[empty]` when the player is known to carry nothing
+
+  Verify with unit tests for the swap, for the Nether, an unknown dimension and exact coordinates, and for an empty and an unknown inventory. Then run 10 minutes with SIM off, check that the status line and any swap work live, and record whether a swap happened.
 - [ ] 7.2 Run a short smoke run (10 min, SIM off) with all 7 agents, and verify that it completes without crashes and that the summary reports at least ladder step 1 or a logged reason why not. Decide the number of players from its logs: drop to 3 only if LLM calls queue behind the shared concurrency limit, and record the decision in design.md.
 - [ ] 7.3 Measure CPU and RAM during the smoke run, and tune server memory and view distance if needed, keeping the view distance at 8 chunks or more (step-12 guard). Verify that a second smoke run shows no timeouts caused by load.
 - [ ] 7.4 Tune from the smoke-run logs, and record the final values in design.md, replacing the open questions:

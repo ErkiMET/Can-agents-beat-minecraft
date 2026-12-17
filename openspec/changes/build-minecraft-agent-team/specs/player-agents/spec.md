@@ -171,6 +171,29 @@ When a player's intent or item arguments name a known item, the result it gets b
 - **WHEN** a player names the same item in several intents within 5 minutes
 - **THEN** only the first result includes that item's rule
 
+### Requirement: Cobblestone requests mine stone
+A `collect_block` request for `cobblestone` without exact coordinates SHALL be carried out as a request for `stone` when the player is known to be in the Overworld. The result the player sees SHALL say so, and the run log SHALL keep the block it asked for. In any other case the request SHALL go through unchanged.
+
+#### Scenario: Cobblestone in the Overworld
+- **GIVEN** a player in the Overworld
+- **WHEN** it calls `collect_block` for 16 cobblestone
+- **THEN** the game layer is asked for 16 stone, the result tells the player that stone was mined because it drops cobblestone, and the log shows both names
+
+#### Scenario: Cobblestone elsewhere or at exact coordinates
+- **WHEN** a player calls `collect_block` for cobblestone in the Nether, in an unknown dimension, or at exact coordinates
+- **THEN** the request goes through unchanged
+
+### Requirement: Empty inventory is stated
+The status line SHALL say that the inventory is empty when the player is known to carry nothing, and SHALL NOT say so when the inventory is unknown.
+
+#### Scenario: Player carries nothing
+- **WHEN** the status reports an inventory with no items
+- **THEN** the status line shows `inv=[empty]`
+
+#### Scenario: Inventory is unknown
+- **WHEN** the status holds no inventory
+- **THEN** the status line leaves the inventory out
+
 ### Requirement: Impossible collection is refused
 A request for a mob drop SHALL be refused in code when that mob cannot drop the item and the game data lists another mob that does. A request to collect a block SHALL be refused when the block needs a better pickaxe than any the player carries. The refusal SHALL name what works. When the data or the inventory is unknown, the call SHALL go through.
 

@@ -264,3 +264,61 @@ def test_model_sees_clear_error_while_log_keeps_the_original(tmp_path: Path, rul
     assert result["error"] == "CRAFT_PLAN_UNAVAILABLE"
     assert result["result"]["content"][0]["text"] == original
     assert result["rules_shown"] == ["furnace: 8 cobblestone or blackstone"]
+
+
+@pytest.mark.parametrize(
+    ("dimension", "extra", "mined"),
+    [
+        ("overworld", {}, "stone"),
+        ("minecraft:overworld", {}, "stone"),
+        ("the_nether", {}, "cobblestone"),
+        (None, {}, "cobblestone"),
+        ("overworld", {"x": 1, "y": 64, "z": 2}, "cobblestone"),
+    ],
+)
+def test_cobblestone_request_mines_stone_in_the_overworld(
+    tmp_path: Path, dimension: str | None, extra: dict[str, int], mined: str
+):
+    ran: list[str] = []
+    seen: list[Any] = []
+
+    def collect_block(block_name: str, rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        ran.append(block_name)
+        return {"state": "settled", "status": "succeeded"}
+
+    class _Llm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                seen.extend(p.function_response.response for p in c.parts or [] if p.function_response is not None)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    role, logger = _smith(), RunLogger(tmp_path / "run.jsonl")
+    args = {"block_name": "minecraft:cobblestone" if not extra else "cobblestone", "rationale": "For tools", **extra}
+    agent = create_player_agent(
+        role,
+        model=_Llm(responses=[FakeLlm.tool_call_response("collect_block", args), FakeLlm.text_response("ok")]),
+        tools=[collect_block],
+        guards=make_player_guards(role, logger),
+        logger=logger,
+        dimension_fn=lambda: dimension,
+    )
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    asyncio.run(PlayerLoop(role, agent, read_events, read_status, logger=logger).run_turn(1))
+    logger.close()
+
+    call = next(r for r in map(json.loads, (tmp_path / "run.jsonl").read_text().splitlines()) if r["type"] == "tool_call")
+    assert [name.removeprefix("minecraft:") for name in ran] == [mined]
+    assert call["args"]["block_name"] == ran[0]
+    if mined == "stone":
+        assert call["requested_block"] == "cobblestone"
+        assert "drops cobblestone" in seen[0]["rules"]
+    else:
+        assert "requested_block" not in call
+        assert "rules" not in seen[0]

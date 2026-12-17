@@ -313,7 +313,7 @@ A 30-minute run produces hundreds of turns per player, and every `view_status` o
   - the system instructions: role, harness and the team list (`name = role` with special tools in parentheses)
   - the last K tool-using prior turns (for example K = 8), with old tool results shortened to one line; if the previous turn hit the call cap, its last tool result keeps the current-turn bound instead, because the model has not read it yet; completed prior turns with zero tool use are dropped before slicing so empty-reply loops cannot poison the prefix
   - a live header placed **after** older turns (so older turns stay a stable KV cache prefix):
-    - a compact status line (`format_status_line`, backed by shared `extract_status_snapshot`): `health`, `food`, `dimension`, `position`, the whole inventory with identical items added together, footing (`stance=airborne`, `in_water`, `in_lava`), clock `phase`, non-idle `activity`, and compact nearby `hostiles`, `mobs`, `players` and `drops`
+    - a compact status line (`format_status_line`, backed by shared `extract_status_snapshot`): `health`, `food`, `dimension`, `position`, the whole inventory with identical items added together (`inv=[empty]` when it is known to hold nothing, left out when it is unknown), footing (`stance=airborne`, `in_water`, `in_lava`), clock `phase`, non-idle `activity`, and compact nearby `hostiles`, `mobs`, `players` and `drops`
     - the team board (decision 18)
     - the latest team notes
     - filtered chat and whispers from the last 5 minutes, newest 10 at most, each line with its age and the sender's role
@@ -363,13 +363,18 @@ In the runs of 2026-12-16 and 2026-12-17 the bots acted on wrong game facts: an 
   - **Folders read:** `recipe`, `loot_table/entities`, and the item and block tags those need (including `needs_*_tool`). Never structure, chest-loot or world-generation data, so knowledge level A holds.
   - **No jar,** as in the dry run or on a grader's machine: the lookup is empty, `run_start` records `game_rules: 0`, and the run continues without rule lines.
 - **What a rule line says:** how an item is crafted, smelted, dropped or mined, for example `furnace: 8 cobblestone or blackstone or cobbled_deepslate`, `string: dropped by spider, cave_spider`, `obsidian: needs a diamond or netherite pickaxe`. Item groups are written as "any planks" or "any logs", not as one wood type.
-- **Three uses, in build order:**
+- **Four uses, in build order:**
   1. **Rule lines from the intent.** When a call's rationale or item arguments name an item the lookup knows, its rule line is added to the result the model sees. At most 3 lines per result, and each item at most once per player per 5 minutes. Sticks and planks are left out as too common.
   2. **Clear crafting errors.** When `craft_item` or `view_crafting_requirements` fails with `CRAFT_PLAN_UNAVAILABLE` or `CRAFT_MATERIALS_MISSING`, the model sees the recipe for the requested amount, what it carries and what is missing. For an item the lookup doesn't know, the original error stays.
   3. **Refusing impossible collection,** in the `before_tool_callback`:
      - `collect_mob_drop`, when the mob's loot table (including its variant tables, such as sheep colours) doesn't list the drop **and** another mob's table does. The refusal names those mobs. The second condition matters because worn gear, such as a skeleton's bow, is in no loot table and must stay allowed.
      - `collect_block`, when the block needs a better pickaxe than any the player carries. The refusal names the pickaxe. If the inventory is unknown, the call goes through.
-- **Logging:** `run.jsonl` keeps mine-ai-mcp's raw result. The `tool_result` record gains an additive `rules_shown` list, and refusals are logged as `refusal` with the reason `impossible_source` or `tool_tier`.
+  4. **Swapping `cobblestone` for `stone`** in `collect_block`, just before the call runs. The tool mines only blocks with the given name, and natural cobblestone is mostly the wall of a spawner room, while stone is almost everywhere and drops cobblestone, which the tool counts towards the request.
+     - In the 30-minute run of 2026-12-17 (13:11 UTC) two players walked over 100 blocks into a spawner room this way, and a third followed one of them. Two of them died. The tool's own description warns about this, so another prompt tip would not be enough.
+     - It happens only when the player is known to be in the Overworld and gave no exact coordinates. The Nether has no stone, and coordinates mean that one block is wanted.
+     - It is a swap and not a refusal, because a refusal costs another model call. The player is told in the result's rule lines. This use needs no server jar.
+     - **Limit:** it removes the pull towards spawner rooms. Mining stone can still open a cave.
+- **Logging:** `run.jsonl` keeps mine-ai-mcp's raw result. The `tool_result` record gains an additive `rules_shown` list, and refusals are logged as `refusal` with the reason `impossible_source` or `tool_tier`. A swapped call's `tool_call` record holds the arguments that ran, plus an additive `requested_block` with the name the player asked for.
 - **Evidence so far:** replaying the three run logs, the items in the intents matched every one of the 12 wrong-fact cases checked, and about 35% of calls would get a rule line, about 60 characters each. This shows the right rule would appear, not that the model follows it.
 - **Alternatives:**
   - More facts in the prompt: only covers mistakes already seen.

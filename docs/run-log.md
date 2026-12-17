@@ -16,7 +16,7 @@ First record. `model`, `temperature`, `minutes`, `sim_enabled`, `baseline`, `dry
 The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`action` or `info`), `rationale`, `call_id`.
 
 ### `tool_call`
-`player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`.
+`player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`. `requested_block` is present when code swapped the block: the player asked for it, and `args` holds what ran (`stone` for `cobblestone`, design decision 17).
 
 ### `tool_result`
 `player`, `role`, `tool`, `call_id`, `result`, and `error` when the call failed. Team-note saves also log `tool_result` with `tool` `team_note_save` and `text`. `rules_shown` lists the game-rule lines added to what the model saw (design decision 17); `result` and `error` stay as the game layer returned them.

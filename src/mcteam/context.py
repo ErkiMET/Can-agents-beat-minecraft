@@ -336,7 +336,9 @@ def format_status_line(status: Any, death: DeathNotice | None = None) -> str:
             inv_str = ", ".join(f"{name}x{count}" for name, count in totals.items())
         else:
             raw_inv = situation.get("inventory")
-            inv_str = raw_inv if isinstance(raw_inv, str) and raw_inv else ""
+            stacks = raw_inv.get("stacks") if isinstance(raw_inv, dict) else raw_inv
+            # Only a known empty inventory is called empty; an unknown one is left out.
+            inv_str = "empty" if stacks == [] else raw_inv if isinstance(raw_inv, str) else ""
 
         health = snap["health"] if snap["health"] is not None else "?"
         food = snap["food"] if snap["food"] is not None else "?"
