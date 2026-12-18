@@ -252,7 +252,7 @@ def build_admin_instructions() -> str:
         "Your only job is to label each new player intent as `in_role`, `off_role`, or `detour` "
         "(a short break: fleeing danger, eating food already carried, or answering a teammate's "
         "chat request). Work that belongs to another role, such as gathering food for the team when "
-        "the player is not the Gatherer, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
+        "the player is not the Portal-Nether player, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
         "own role is `in_role`: wood, stone, iron or diamonds, crafting and smelting its own tools, and "
         "food for itself.\n"
         "For intent classification, respond with strict JSON only — a single JSON object "

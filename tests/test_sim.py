@@ -141,21 +141,21 @@ def test_validate_edit_rejects_uncheckable_prediction():
 
 @pytest.mark.parametrize("bad_tool", ["raw_action", "debug_eval", "read_recent_events", "set_survival_policy"])
 def test_validate_edit_rejects_excluded_and_debug_tools(bad_tool: str):
-    edit = _valid_edit(what={"Gatherer": {"add_tools": [bad_tool]}})
+    edit = _valid_edit(what={"Portal-Nether": {"add_tools": [bad_tool]}})
     with pytest.raises(ValueError, match="allowed pool"):
         validate_edit(edit, SUMMARY_KEYS)
 
 
 @pytest.mark.parametrize("protected_tool", ["enter_nether_portal", "enter_end_portal", "destroy_end_crystal", "shoot_dragon"])
 def test_validate_edit_rejects_removing_protected_tools(protected_tool: str):
-    edit = _valid_edit(what={"Gatherer": {"remove_tools": [protected_tool]}})
+    edit = _valid_edit(what={"Portal-Nether": {"remove_tools": [protected_tool]}})
     with pytest.raises(ValueError, match="protected tool"):
         validate_edit(edit, SUMMARY_KEYS)
 
 
 def test_validate_edit_allows_pool_tool_changes():
     edit = _valid_edit(
-        what={"Gatherer": {"add_tools": ["smelt_item"], "remove_tools": ["sleep"]}}
+        what={"Portal-Nether": {"add_tools": ["barter"], "remove_tools": ["sleep"]}}
     )
     validate_edit(edit, SUMMARY_KEYS)
 
@@ -184,7 +184,7 @@ def test_validate_edit_rejects_malformed_shapes():
     with pytest.raises(ValueError, match="unknown role"):
         validate_edit(_valid_edit(what={"Admin": {"instructions": "x"}}), SUMMARY_KEYS)
     with pytest.raises(ValueError, match="disallowed edit keys"):
-        validate_edit(_valid_edit(what={"Gatherer": {"disable_guards": True}}), SUMMARY_KEYS)
+        validate_edit(_valid_edit(what={"Portal-Nether": {"disable_guards": True}}), SUMMARY_KEYS)
 
 
 def test_grade_attempt_populates_fixed_and_missed():

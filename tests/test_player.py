@@ -1186,3 +1186,349 @@ def test_extract_tool_error_matches_summary_priority_and_ignores_partial_non_err
     records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     tr = next(r for r in records if r["type"] == "tool_result")
     assert "error" not in tr
+
+
+def test_wait_for_action_timeout_floor_and_stance_airborne_hint(tmp_path: Path):
+    from mcteam.player import STANCE_AIRBORNE_HINT
+
+    wrapper = AsyncActionWrapper()
+    short_wait: dict[str, Any] = {"action_id": "a1", "timeout_ms": 5_000}
+    wrapper.before_tool_callback(SimpleNamespace(name="wait_for_action"), short_wait, None)
+    assert short_wait["timeout_ms"] == 30_000
+
+    # Custom max below 30s does not get overridden above max.
+    tight = AsyncActionWrapper(wait_action_default_ms=5_000, wait_action_max_ms=10_000)
+    tight_wait: dict[str, Any] = {"action_id": "a1", "timeout_ms": 4_000}
+    tight.before_tool_callback(SimpleNamespace(name="wait_for_action"), tight_wait, None)
+    assert tight_wait["timeout_ms"] == 10_000
+
+    # STANCE_AIRBORNE appends STANCE_AIRBORNE_HINT into rules (survives compaction).
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+
+    def collect_block(block: str = "", rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return {"state": "settled", "output": {"result": {"status": "failed", "error": "No stable stance; stance=airborne"}}}
+
+    seen_responses: list[Any] = []
+
+    class _InspectLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.function_response is not None:
+                        seen_responses.append(p.function_response.response)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _InspectLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block": "oak_log", "rationale": "Chop oak"}),
+            FakeLlm.text_response("Moving to open ground."),
+        ]
+    )
+    agent = create_player_agent(role, model=llm, tools=[collect_block], guards=guards, logger=logger)
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    loop = PlayerLoop(role=role, agent=agent, read_recent_events=read_events, view_status=read_status, logger=logger)
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    assert STANCE_AIRBORNE_HINT in seen_responses[0]["rules"]
+
+
+def test_minimal_harness_dedups_submission_id_defaults_build_and_drains_or_gates(tmp_path: Path):
+    # 1. submission_id deduplication, build_structure default, cancel preserves pending_action_id
+    wrapper = AsyncActionWrapper()
+    a1: dict[str, Any] = {"block_name": "stone", "submission_id": "mine_1", "rationale": "Mine"}
+    a2: dict[str, Any] = {"block_name": "stone", "submission_id": "mine_1", "rationale": "Mine again"}
+    wrapper.before_tool_callback(SimpleNamespace(name="collect_block"), a1, None)
+    wrapper.before_tool_callback(SimpleNamespace(name="collect_block"), a2, None)
+    assert a1["submission_id"] == "mine_1"
+    assert a2["submission_id"] != "mine_1" and a2["submission_id"].startswith("mine_1_")
+
+    build_args: dict[str, Any] = {"portal_frame": {"axis": "x", "x": 0, "y": 64, "z": 0}, "rationale": "Build"}
+    wrapper.before_tool_callback(SimpleNamespace(name="build_structure"), build_args, None)
+    assert build_args["remove_wrong_blocks"] is True
+
+    wrapper.pending_action_id = "act-pending"
+    wrapper.after_tool_callback(
+        SimpleNamespace(name="cancel_foreground_action"), {}, None, {"state": "settled"}
+    )
+    assert wrapper.pending_action_id == "act-pending"
+
+    # 2. Auto-drain awaitingResult before invoking the LLM
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "drain.jsonl")
+    guards = make_player_guards(role, logger)
+    seen_prompts: list[str] = []
+
+    class _PromptCaptureLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.text:
+                        seen_prompts.append(p.text)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _PromptCaptureLlm(responses=[FakeLlm.text_response("Proceeding.")])
+    agent = create_player_agent(role, model=llm, tools=[], guards=guards, logger=logger)
+    drained_ids: list[str] = []
+    status_calls = 0
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status_awaiting(*, response_format: str, rationale: str) -> dict[str, Any]:
+        nonlocal status_calls
+        status_calls += 1
+        awaiting = {"actionId": "act-99", "action": "smelt_item"} if status_calls == 1 else None
+        return {
+            "structuredContent": {
+                "response": {"format": "json", "data": {"situation": {"vitals": {"health": 20, "food": 20}}}},
+                "foreground": {"active": None, "awaitingResult": awaiting},
+            }
+        }
+
+    async def fake_wait(*, action_id: str, timeout_ms: int, response_format: str, rationale: str) -> dict[str, Any]:
+        drained_ids.append(action_id)
+        return {"state": "settled", "actionId": action_id, "output": {"result": {"status": "ok"}}}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status_awaiting,
+        wait_for_action=fake_wait,
+        logger=logger,
+    )
+    asyncio.run(loop.run_turn(1))
+    assert drained_ids == ["act-99"]
+    assert any("Previous smelt_item finished" in t for t in seen_prompts)
+
+    # 3. Gate turns while hostile_reflex holds body ownership (skips LLM when stalled past cap)
+    llm_called = False
+
+    class _FailIfCalledLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            nonlocal llm_called
+            llm_called = True
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    gated_agent = create_player_agent(role, model=_FailIfCalledLlm(responses=[]), tools=[], guards=guards, logger=logger)
+
+    async def read_status_takeover(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {
+            "structuredContent": {
+                "response": {
+                    "format": "json",
+                    "data": {
+                        "situation": {
+                            "vitals": {"health": 11, "food": 17},
+                            "activity": {"owner": "takeover", "activeAction": {"action": "hostile_reflex"}},
+                        }
+                    },
+                },
+                "foreground": {"active": None, "awaitingResult": None},
+            }
+        }
+
+    gated_loop = PlayerLoop(
+        role=role,
+        agent=gated_agent,
+        read_recent_events=read_events,
+        view_status=read_status_takeover,
+        takeover_poll_s=0.01,
+        takeover_wait_cap_s=0.02,
+        logger=logger,
+    )
+    ran = asyncio.run(gated_loop.run_turn(1))
+    logger.close()
+    assert ran is False
+    assert llm_called is False
+    recs = [json.loads(line) for line in (tmp_path / "drain.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    assert any(r.get("type") == "recovery" and r.get("reason") == "takeover_stall" for r in recs)
+
+
+def test_sync_barrier_cancel_drain_and_inventory_junk_cleanup(tmp_path: Path):
+    role = _gatherer()
+    logger = RunLogger(tmp_path / "sync.jsonl")
+    guards = make_player_guards(role, logger)
+    waited_ids: list[str] = []
+
+    def collect_block(block_name: str = "", rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        return {"state": "pending", "actionId": "act-mine-1"}
+
+    async def fake_wait(*, action_id: str, timeout_ms: int, response_format: str, rationale: str) -> dict[str, Any]:
+        waited_ids.append(action_id)
+        return {"state": "settled", "actionId": action_id, "output": {"result": {"status": "ok", "gained": 4}}}
+
+    seen_responses: list[Any] = []
+
+    class _CaptureRespLlm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                for p in c.parts or []:
+                    if p.function_response is not None:
+                        seen_responses.append(p.function_response.response)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    llm = _CaptureRespLlm(
+        responses=[
+            FakeLlm.tool_call_response("collect_block", {"block_name": "stone", "rationale": "Mine stone"}),
+            FakeLlm.text_response("Done mining."),
+        ]
+    )
+    agent = create_player_agent(
+        role,
+        model=llm,
+        tools=[collect_block],
+        guards=guards,
+        logger=logger,
+        wait_for_action=fake_wait,
+        sync_poll_cap_s=5.0,
+    )
+
+    dropped_batches: list[list[dict[str, Any]]] = []
+    status_calls = 0
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status_full(*, response_format: str, rationale: str) -> dict[str, Any]:
+        nonlocal status_calls
+        status_calls += 1
+        free = 1 if status_calls == 1 else 6
+        return {
+            "situation": {
+                "vitals": {"health": 20, "food": 20},
+                "inventory": {
+                    "freeSlots": free,
+                    "stacks": [
+                        {"name": "cobbled_deepslate", "count": 64},
+                        {"name": "cobbled_deepslate", "count": 64},
+                        {"name": "tuff", "count": 40},
+                        {"name": "cobblestone", "count": 64},
+                        {"name": "cobblestone", "count": 30},
+                        {"name": "obsidian", "count": 10},
+                        {"name": "diamond_pickaxe", "count": 1},
+                    ],
+                },
+            }
+        }
+
+    async def fake_drop(items: list[dict[str, Any]], *, rationale: str) -> dict[str, Any]:
+        dropped_batches.append(items)
+        return {"state": "settled", "dropped": items}
+
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=read_events,
+        view_status=read_status_full,
+        wait_for_action=fake_wait,
+        drop_item=fake_drop,
+        logger=logger,
+    )
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    # Auto-dropped whole stacks of junk + excess cobblestone, never obsidian or diamond_pickaxe.
+    assert len(dropped_batches) == 1
+    by_name = {d["item_name"]: d["count"] for d in dropped_batches[0]}
+    assert by_name == {"cobbled_deepslate": 128, "tuff": 40, "cobblestone": 30}
+    assert "obsidian" not in by_name and "diamond_pickaxe" not in by_name
+
+    # Sync action barrier polled pending collect_block to settlement before returning to the LLM.
+    assert waited_ids == ["act-mine-1"]
+    assert seen_responses[0]["state"] == "settled"
+
+
+def test_drop_worn_and_pending_timeout_hints(tmp_path: Path):
+    from mcteam.player import DROP_WORN_HINT
+
+    role = Role(
+        role="Miner-Smith",
+        bot="WillSmith",
+        port=25576,
+        instructions="Mine and share gear.",
+        tools=frozenset({"drop_item", "navigate", "wait_for_action"}),
+    )
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(role, logger)
+
+    def drop_item(items: list[dict[str, Any]], rationale: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "content": [{"type": "text", "text": "[DROP_INCOMPLETE] 1 of 1 item could not be dropped."}],
+            "structuredContent": {
+                "response": {
+                    "format": "json",
+                    "data": {
+                        "state": "settled",
+                        "output": {
+                            "status": "failed",
+                            "result": {
+                                "drop": {
+                                    "dropped": [
+                                        {
+                                            "item": "shield",
+                                            "error": "[DROP_WORN] shield is worn in the off-hand slot",
+                                        }
+                                    ]
+                                }
+                            },
+                        },
+                    },
+                }
+            },
+        }
+
+    def navigate(x: int, y: int, z: int, rationale: str, **kwargs: Any) -> dict[str, Any]:
+        return {"state": "pending", "actionId": "act-nav-slow"}
+
+    seen: list[dict[str, Any]] = []
+
+    class InspectLlm(FakeLlm):
+        async def generate_content_async(self, llm_request: Any, stream: bool = False):
+            for content in llm_request.contents or []:
+                for part in content.parts or []:
+                    if part.function_response and isinstance(part.function_response.response, dict):
+                        seen.append(part.function_response.response)
+            async for resp in super().generate_content_async(llm_request, stream=stream):
+                yield resp
+
+    llm = InspectLlm(
+        responses=[
+            FakeLlm.tool_call_response("drop_item", {"items": [{"item_name": "shield", "count": 1}], "rationale": "Share shield"}),
+            FakeLlm.tool_call_response("navigate", {"x": 10, "y": 64, "z": 10, "rationale": "Walk to portal"}),
+            FakeLlm.text_response("done"),
+        ]
+    )
+    agent = create_player_agent(
+        role=role,
+        model=llm,
+        tools=[drop_item, navigate],
+        guards=guards,
+        logger=logger,
+        sync_poll_cap_s=0.0,
+    )
+    loop = PlayerLoop(
+        role=role,
+        agent=agent,
+        read_recent_events=lambda **_: [],
+        view_status=lambda **_: {"vitals": {"health": 20, "food": 20}},
+        logger=logger,
+    )
+    asyncio.run(loop.run_turn(1))
+    logger.close()
+
+    assert any(DROP_WORN_HINT in r.get("rules", "") for r in seen)
+    assert any("wait_for_action(action_id='act-nav-slow')" in r.get("rules", "") for r in seen)

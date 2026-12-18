@@ -313,6 +313,19 @@ def _dist_sort_key(entry: dict[str, Any]) -> tuple[int, float]:
     return (0, float(dist)) if isinstance(dist, (int, float)) else (1, 0.0)
 
 
+def position_tag(snapshot: dict[str, Any]) -> str | None:
+    """Return '(x,y,z dim)' from a status snapshot, or None when the position is unknown."""
+    pos = snapshot.get("position")
+    if not isinstance(pos, dict):
+        return None
+    values = [pos.get(axis) for axis in ("x", "y", "z")]
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        return None
+    coords = [str(round(v)) for v in values]
+    dim = snapshot.get("dimension")
+    return f"({','.join(coords)}{' ' + dim if dim else ''})"
+
+
 def _fmt_dist_suffix(dist: Any) -> str:
     if isinstance(dist, (int, float)) and not isinstance(dist, bool):
         return f"@{round(dist)}m"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -103,6 +104,43 @@ class _McpObserver:
             {"response_format": response_format, "rationale": rationale},
         )
 
+    async def wait_for_action(
+        self,
+        action_id: str,
+        *,
+        timeout_ms: int = 5_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "wait_for_action",
+            {
+                "action_id": action_id,
+                "timeout_ms": timeout_ms,
+                "response_format": response_format,
+                "rationale": rationale,
+            },
+        )
+
+    async def drop_item(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        wait_timeout_ms: int = 15_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "drop_item",
+            {
+                "items": items,
+                "submission_id": f"cleanup_{uuid.uuid4().hex[:8]}",
+                "wait_timeout_ms": wait_timeout_ms,
+                "response_format": response_format,
+                "rationale": rationale,
+            },
+        )
+
     async def close(self) -> None:
         async with self._lock:
             task = self._task
@@ -139,6 +177,24 @@ class BotSession(Protocol):
         rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]: ...
 
+    async def wait_for_action(
+        self,
+        action_id: str,
+        *,
+        timeout_ms: int = 5_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]: ...
+
+    async def drop_item(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        wait_timeout_ms: int = 15_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]: ...
+
     async def reconnect(self, agent: LlmAgent | None = None) -> None: ...
 
     async def close(self) -> None: ...
@@ -153,6 +209,24 @@ class _Observer(Protocol):
 
     async def view_status(
         self, *, response_format: str = "json", rationale: str = ORCHESTRATOR_RATIONALE
+    ) -> dict[str, Any]: ...
+
+    async def wait_for_action(
+        self,
+        action_id: str,
+        *,
+        timeout_ms: int = 5_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]: ...
+
+    async def drop_item(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        wait_timeout_ms: int = 15_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]: ...
 
     async def reconnect(self) -> None: ...
@@ -202,6 +276,36 @@ class McpBotSession:
         rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]:
         return await self._observer.view_status(
+            response_format=response_format,
+            rationale=rationale,
+        )
+
+    async def wait_for_action(
+        self,
+        action_id: str,
+        *,
+        timeout_ms: int = 5_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return await self._observer.wait_for_action(
+            action_id,
+            timeout_ms=timeout_ms,
+            response_format=response_format,
+            rationale=rationale,
+        )
+
+    async def drop_item(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        wait_timeout_ms: int = 15_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return await self._observer.drop_item(
+            items,
+            wait_timeout_ms=wait_timeout_ms,
             response_format=response_format,
             rationale=rationale,
         )
@@ -320,6 +424,26 @@ class FakeBotSession:
 
     async def reconnect(self, agent: LlmAgent | None = None) -> None:
         self.reconnect_count += 1
+
+    async def wait_for_action(
+        self,
+        action_id: str,
+        *,
+        timeout_ms: int = 5_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return {"state": "settled", "actionId": action_id}
+
+    async def drop_item(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        wait_timeout_ms: int = 15_000,
+        response_format: str = "json",
+        rationale: str = ORCHESTRATOR_RATIONALE,
+    ) -> dict[str, Any]:
+        return {"state": "settled", "dropped": items}
 
     async def close(self) -> None:
         self.closed = True

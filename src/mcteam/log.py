@@ -13,7 +13,7 @@ from typing import Any, Self
 RECORD_TYPES = frozenset({
     "run_start", "intent", "tool_call", "tool_result", "refusal",
     "chat", "whisper", "game_event", "ladder", "position", "explored",
-    "llm_call", "drift", "recovery", "sim", "summary",
+    "llm_call", "drift", "recovery", "sim", "summary", "stuck",
 })
 
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")

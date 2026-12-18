@@ -10,7 +10,7 @@ import signal
 import threading
 import time
 import urllib.request
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -206,7 +206,7 @@ def _dispatch_server_events(
 
 def _make_dry_run_admin_llm() -> BaseLlm:
     batch = IntentClassificationBatch(
-        labels=[IntentLabel(player=BOTS["Gatherer"], label="in_role", team_request=False)]
+        labels=[IntentLabel(player=BOTS["Portal-Nether"], label="in_role", team_request=False)]
     )
     return _CyclingFakeLlm(responses=[FakeLlm.text_response(batch.model_dump_json())])
 
@@ -218,7 +218,7 @@ def _make_dry_run_proposer_llm() -> BaseLlm:
             "problem_name": "offline dry-run placeholder problem",
             "rationale": "Offline dry-run verification",
             "predicted": ["deaths.total >= 0"],
-            "what": {"Gatherer": {"instructions": "Dry-run placeholder instruction."}},
+            "what": {"Portal-Nether": {"instructions": "Dry-run placeholder instruction."}},
         }
     )
     return _CyclingFakeLlm(responses=[FakeLlm.text_response(proposal)])
@@ -244,8 +244,9 @@ async def run_team(
     *,
     root: Path = Path("."),
     minutes: float = DEFAULT_MINUTES,
-    sim_enabled: bool = True,
+    sim_enabled: bool = False,
     dry_run: bool = False,
+    players: Sequence[str] | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     turn_delay_s: float = 0.5,
     admin_cadence_s: float | None = None,
@@ -262,14 +263,14 @@ async def run_team(
     llm_factory: Callable[[str], BaseLlm] | None = None,
     use_fake_tools: bool | None = None,
 ) -> RunResult:
-    """Run the full 7-agent stack (or offline dry run) with clean reverse-order teardown."""
+    """Run the full 6-agent stack (or offline dry run) with clean reverse-order teardown."""
     if not math.isfinite(minutes) or minutes <= 0:
         raise ValueError(f"minutes must be a positive finite number, got {minutes}")
 
     effective_admin_cadence = admin_cadence_s if admin_cadence_s is not None else (10.0 if dry_run else 60.0)
     root = Path(root)
     harness_path = root / HARNESS
-    roles = load_roles(harness_path)
+    roles = load_roles(harness_path, players)
     harness_data = json.loads(harness_path.read_text(encoding="utf-8"))
 
     env: dict[str, str] = {}
@@ -340,6 +341,7 @@ async def run_team(
 
             server = server_factory(server_dir) if server_factory is not None else ServerManager(server_dir)
             server.start()
+            server.rcon("gamerule keepInventory true")
 
             hosts.start([(r.bot, r.port) for r in roles])
 
@@ -373,6 +375,54 @@ async def run_team(
             return limiter.wrap_llm(raw, agent=agent_name)
 
         notes = TeamNotes()
+        posted_milestones: set[str] = set()
+        last_overworld_pos: dict[str, tuple[float, float, float]] = {}
+
+        def _on_player_status(bot_name: str, status: dict[str, Any]) -> None:
+            feed_status_to_ladder(ladder, bot_name, status)
+            if not isinstance(status, dict):
+                return
+            carried = carried_items(status) or {}
+            snap = extract_status_snapshot(status)
+            pos = snap.get("position") or {}
+            x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
+            dim = str(snap.get("dimension") or "overworld")
+            has_pos = isinstance(x, (int, float)) and isinstance(y, (int, float)) and isinstance(z, (int, float))
+
+            if has_pos and "overworld" in dim.lower():
+                last_overworld_pos[bot_name] = (float(x), float(y), float(z))
+
+            if "diamond_pickaxe" not in posted_milestones and carried.get("diamond_pickaxe"):
+                notes.save(
+                    bot_name,
+                    f"Milestone: {bot_name} has a diamond_pickaxe — teammates don't need to mine another.",
+                )
+                posted_milestones.add("diamond_pickaxe")
+            if "flint_and_steel" not in posted_milestones and carried.get("flint_and_steel"):
+                notes.save(bot_name, f"Milestone: {bot_name} crafted flint_and_steel.")
+                posted_milestones.add("flint_and_steel")
+            if "obsidian" not in posted_milestones and carried.get("obsidian") and has_pos:
+                notes.save(
+                    bot_name,
+                    f"Portal rally: {bot_name} has obsidian at ({x:.0f}, {y:.0f}, {z:.0f}) in {dim} — watch chat/notes for the Overworld portal coordinates.",
+                )
+                posted_milestones.add("obsidian")
+            if "the_nether" not in posted_milestones and "nether" in dim.lower() and has_pos:
+                ow = last_overworld_pos.get(bot_name)
+                if ow is not None:
+                    ox, oy, oz = ow
+                    msg = (
+                        f"Nether open: {bot_name} entered the Nether! "
+                        f"Overworld portal is at ({ox:.0f}, {oy:.0f}, {oz:.0f}) in overworld; "
+                        f"Nether arrival is at ({x:.0f}, {y:.0f}, {z:.0f}) in the_nether (do NOT use Nether coords in the Overworld)."
+                    )
+                else:
+                    msg = (
+                        f"Nether open: {bot_name} arrived in the_nether at ({x:.0f}, {y:.0f}, {z:.0f}) "
+                        "(Nether coordinates — do NOT navigate here in the Overworld)."
+                    )
+                notes.save(bot_name, msg)
+                posted_milestones.add("the_nether")
         status_cache: dict[str, dict[str, Any]] = {}
         death_trackers: dict[str, DeathTracker] = {r.bot: DeathTracker() for r in roles}
         intent_buffer: list[dict[str, Any]] = []
@@ -398,13 +448,18 @@ async def run_team(
         rules = GameRules.load(jar_path(root))
 
         for role in roles:
+            def _status(bot: str = role.bot) -> Any:
+                return status_cache.get(bot, {}).get("status")
+
             def _carried(bot: str = role.bot) -> Any:
                 return carried_items(status_cache.get(bot, {}).get("status"))
 
             def _dimension(bot: str = role.bot) -> str | None:
                 return extract_status_snapshot(status_cache.get(bot, {}).get("status"))["dimension"]
 
-            guards = make_player_guards(role, logger, on_intent=_record_intent, rules=rules, carried_fn=_carried)
+            guards = make_player_guards(
+                role, logger, on_intent=_record_intent, rules=rules, carried_fn=_carried, status_fn=_status
+            )
             note_save, note_read = make_note_tools(notes, role.bot, logger=None)
             player_llm = _build_llm(role.bot, _make_dry_run_player_llm)
             session = create_bot_session(role, use_fake=actual_use_fake_tools)
@@ -419,6 +474,8 @@ async def run_team(
                 rules=rules,
                 carried_fn=_carried,
                 dimension_fn=_dimension,
+                wait_for_action=session.wait_for_action,
+                stop_event=stop_event,
             )
             player_agents[role.bot] = agent
 
@@ -433,7 +490,9 @@ async def run_team(
                 turn_delay_s=turn_delay_s,
                 gate=gates[role.bot],
                 death_tracker=death_trackers[role.bot],
-                on_status=lambda b, st: feed_status_to_ladder(ladder, b, st),
+                on_status=_on_player_status,
+                wait_for_action=session.wait_for_action,
+                drop_item=session.drop_item,
                 notes_fn=lambda: notes.read(10),
             )
             player_loops.append(ploop)
@@ -590,7 +649,8 @@ async def run_team(
 
         for ploop in player_loops:
             tasks.append(asyncio.create_task(_guarded_player(ploop), name=f"player-{ploop.role.bot}"))
-        tasks.append(asyncio.create_task(_guarded_admin(), name="admin"))
+        if admin_cadence_s is not None and admin_cadence_s > 0:
+            tasks.append(asyncio.create_task(_guarded_admin(), name="admin"))
         tasks.append(asyncio.create_task(_log_pump(), name="server-log-pump"))
 
         if supervisor is not None:

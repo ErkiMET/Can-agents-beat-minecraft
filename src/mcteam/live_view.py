@@ -19,9 +19,8 @@ _RESET = "\x1b[0m"
 _DIM = "\x1b[2m"
 _BOLD = "\x1b[1m"
 _ROLE_COLORS: dict[str, str] = {
-    "Gatherer": "\x1b[32m",          # green
-    "Miner-Smith": "\x1b[36m",       # cyan
     "Portal-Nether": "\x1b[31m",     # red
+    "Miner-Smith": "\x1b[36m",       # cyan
     "Pearls-Navigator": "\x1b[35m",  # magenta
 }
 _AGENT_COLORS: dict[str, str] = {
@@ -32,6 +31,7 @@ _AGENT_COLORS: dict[str, str] = {
 }
 _TYPE_COLORS: dict[str, str] = {
     "refusal": "\x1b[91m",
+    "stuck": "\x1b[91m",
     "ladder": "\x1b[92m",
     "summary": "\x1b[93m",
     "recovery": "\x1b[93m",

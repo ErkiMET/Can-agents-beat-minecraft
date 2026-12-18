@@ -32,9 +32,9 @@ Each run SHALL start from a pristine copy of the seed's world, so no blocks, ite
 ### Requirement: One game connection per player
 The runtime SHALL start one mine-ai-mcp host per player agent, each joined to the server under its own bot name and exposing its tools on its own local endpoint.
 
-#### Scenario: Four players get four endpoints
-- **WHEN** a run starts with four player agents
-- **THEN** four mine-ai-mcp hosts are running, each reachable on a distinct local port, each controlling a different bot in the same world
+#### Scenario: Three players get three endpoints
+- **WHEN** a run starts with three player agents
+- **THEN** three mine-ai-mcp hosts are running, each reachable on a distinct local port, each controlling a different bot in the same world
 
 #### Scenario: A host fails to start once
 - **WHEN** a mine-ai-mcp host does not become healthy on its first attempt

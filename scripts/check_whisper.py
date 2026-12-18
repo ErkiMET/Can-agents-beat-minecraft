@@ -1,7 +1,7 @@
 """Task 4.1: live RCON whisper gate test (design decision 7).
 
 Resets `server/` from `worlds/seed-97996358.tar`, starts the vanilla Minecraft server
-and one `mine-ai-mcp` host (the Gatherer's bot on the first port), drains initial events via
+and one `mine-ai-mcp` host (the Portal-Nether bot on the first port), drains initial events via
 `read_recent_events`, sends `msg <bot> test` over RCON, and verifies that
 `read_recent_events` in JSON mode reports `channel: "whisper"` from `username: "Rcon"`.
 
@@ -25,7 +25,7 @@ from mcteam.roles import BOTS, FIRST_PORT
 from mcteam.runtime import HostManager, ServerManager, check_no_orphans
 from mcteam.world import SEED, reset_world
 
-BOT_NAME = BOTS["Gatherer"]
+BOT_NAME = BOTS["Portal-Nether"]
 
 
 def _extract_events(result: Any) -> list[dict[str, Any]]:

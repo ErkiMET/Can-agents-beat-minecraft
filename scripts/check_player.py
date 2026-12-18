@@ -1,9 +1,9 @@
 """Issue #7 live verification script for tasks 3.2 and 3.7 (plus manual 3.5 / 3.8 checks).
 
 Resets `server/` from `worlds/seed-97996358.tar`, starts the vanilla Minecraft server
-and Gatherer's `mine-ai-mcp` host, then verifies:
-  - 3.2: `make_mcp_toolset` lists only Gatherer's role tools
-  - 3.7: one Gatherer `PlayerLoop` collects at least 3 logs in a short in-game run
+and Portal-Nether's `mine-ai-mcp` host, then verifies:
+  - 3.2: `make_mcp_toolset` lists only Portal-Nether's role tools
+  - 3.7: one Portal-Nether `PlayerLoop` collects at least 3 logs in a short in-game run
 
 During the run, inspect `run.jsonl` for `pending` -> `wait_for_action` -> `settled`
 (task 3.5) and send a chat message as a human player/spectator to confirm `filtered: true`
@@ -200,7 +200,7 @@ async def _verify_live_player(
 def main() -> int:
     env = load_env(Path(".env"))
     roles = load_roles()
-    gatherer = next(r for r in roles if r.role == "Gatherer")
+    gatherer = next(r for r in roles if r.role == "Portal-Nether")
 
     server_dir = Path("server")
     archive = Path(f"worlds/seed-{SEED}.tar")

@@ -20,8 +20,8 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 ## System at a glance
 
-- **4 player agents** with fixed roles: Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`) and Pearls-Navigator (`Vihreakuula`).
-  - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25578, in that order. Bot names live only in the role definitions, and everything else is derived from them.
+- **3 player agents** with fixed roles: Portal-Nether (`Fireboy`, also gathers food, wood, wool and supplies), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`).
+  - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25577, in that order. Bot names live only in the role definitions, and everything else is derived from them.
   - Each player sees only its role's tools, via an ADK `tool_filter` plus a callback guard. The basic survival, observation, hand-over and portal-travel tools are common to all roles. Only specialised ladder actions are role-specific (design decision 3).
   - Players coordinate only through public in-game chat. The loop labels each chat line with the sender's role.
   - **Planned, not built yet (tasks 7.1e and 7.1f):** code adds a team board to every prompt: base, shared chest, reached ladder steps and the player's next step. Every player makes its own stone tools, and the work is split from iron onwards (design decision 18).
@@ -41,7 +41,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 - **Public repo:** course documents (`*.odt`, `*.pdf`, `*.docx`, `*.pptx`) and the `mine-ai-mcp-main/` checkout are git-ignored. Check `git status` before committing.
 - **No pre-scouted knowledge:** no prompt, note, harness edit or memory may contain coordinates, routes or structure locations from the mine-ai-mcp dataset, seed maps or anything outside the current run. The team chose "knowledge level A" deliberately. The rule lookup may read only recipes, entity drops and their tags from the server jar, never structure, chest-loot or world-generation data.
 - **mine-ai-mcp** is an external dependency, pinned to commit `95fe7572f8931f8afb4e002d9fac165ad2858f72`. `prepare-world` clones it into the git-ignored `server/mine-ai-mcp/`, and hosts run from there with `bun`. Every run checks the clone's commit. Don't copy its source into the tracked repo, and don't patch it.
-- **Intent before action:** every tool call must carry a one-line intent in mine-ai-mcp's required `rationale` argument (1–200 characters). It is enforced in code: an empty or over-long rationale is refused, and there is one game action per model response. Intents go to the run log and live view, never to game chat.
+- **Intent before action:** every tool call must carry a one-line intent in mine-ai-mcp's required `rationale` argument (1–200 characters). It is enforced in code: an empty rationale is refused, an over-long one is cut to 200 characters, and there is one game action per model response. Intents go to the run log and live view, never to game chat.
 - **Weak-model design:** prefer hard checks in code (callbacks, validators, thresholds) over trusting the model to follow instructions.
 
 ## mine-ai-mcp facts that shape the code
@@ -66,7 +66,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 - `uv run ty check` (type checker and language server)
 - `uv run python -m mcteam prepare-world`
 - Planned (see `design.md` decision 11):
-  - `uv run python -m mcteam run [--minutes N] [--sim on|off] [--dry-run]`, where `--minutes` defaults to 30
+  - `uv run python -m mcteam run [--minutes N] [--sim on|off] [--players ROLES] [--dry-run]`, where `--minutes` defaults to 30 and `--sim` defaults to `off`
 
 ## Git workflow
 

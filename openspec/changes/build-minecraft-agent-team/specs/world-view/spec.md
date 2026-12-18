@@ -10,7 +10,7 @@ Lets the operators see where the agents are in the world and how they move, live
 During a run, the system SHALL record each player bot's dimension, position and health at a fixed, configurable interval (default 2 seconds). Sampling SHALL NOT call mine-ai-mcp tools, consume any bot's unread events or occupy any bot's action queue.
 
 #### Scenario: Positions are recorded
-- **WHEN** a run has been in progress for one minute with four player bots online
+- **WHEN** a run has been in progress for one minute with the player bots online
 - **THEN** the run log contains position records for each of the four bots, each with the bot name, dimension, coordinates and time of sampling
 
 #### Scenario: Player events are untouched

@@ -11,14 +11,14 @@ No VPN, API key, Minecraft server or Bun needed, only Python 3.12+ and [uv](http
 ```bash
 uv sync
 uv run pytest                                      # unit tests
-uv run python -m mcteam run --dry-run --minutes 1  # all 7 agents on a fake model and fake tools
+uv run python -m mcteam run --dry-run --minutes 1  # all 6 agents on a fake model and fake tools
 ```
 
 The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.jsonl`, which ends with the run summary.
 
 ## How it works
 
-- **4 Player Agents** with fixed roles: Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`), and Pearls-Navigator (`Vihreakuula`). Each runs on its own `mine-ai-mcp` host, sees only its role's tools, and coordinates solely through public in-game chat.
+- **3 Player Agents** with fixed roles: Portal-Nether (`Fireboy`, also gathers food, wood, wool and supplies), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`). Each runs on its own `mine-ai-mcp` host, sees only its role's tools, and coordinates solely through public in-game chat.
 - **Admin Agent:** Read-only supervisor (no in-game bot) that watches the run and sends RCON whispers to correct role drift.
 - **Proposer & Selector Agents:** Run between attempts to evolve the players' harness using SIM (Self-Improvement Memory).
 - **Model:** `Qwen3.8-Flash-Next-NVFP4` on Lehmus AI via ADK's LiteLLM wrapper.
@@ -64,8 +64,9 @@ The dry run prints `Run finished: ...` and writes `runs/<timestamp>-dry-run/run.
 A real run needs the setup above and the University network or VPN:
 
 ```bash
-uv run python -m mcteam run                          # 30-minute time box, SIM on
-uv run python -m mcteam run --minutes 60 --sim off   # longer baseline run without SIM
+uv run python -m mcteam run                          # 30-minute time box, SIM off by default
+uv run python -m mcteam run --minutes 60 --sim on    # longer run with SIM between-run harness evolution
+uv run python -m mcteam run --players Portal-Nether,Miner-Smith  # run a subset of roles
 ```
 
 A run ends when the time box runs out, the dragon dies, you press Ctrl-C, or the model stays unreachable. To follow it from a second terminal (the latest run by default):

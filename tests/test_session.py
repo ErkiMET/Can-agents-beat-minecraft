@@ -124,6 +124,16 @@ def test_mcp_bot_session_reconnect_swaps_toolset_and_preserves_note_tools() -> N
         async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
             return {}
 
+        async def wait_for_action(
+            self, action_id: str, *, timeout_ms: int = 5_000, response_format: str = "json", rationale: str = ""
+        ) -> dict[str, Any]:
+            return {"state": "settled", "actionId": action_id}
+
+        async def drop_item(
+            self, items: list[dict[str, Any]], *, wait_timeout_ms: int = 15_000, response_format: str = "json", rationale: str = ""
+        ) -> dict[str, Any]:
+            return {"state": "settled", "dropped": items}
+
         async def reconnect(self) -> None:
             nonlocal observer_reconnects
             observer_reconnects += 1
@@ -200,6 +210,16 @@ def test_mcp_bot_session_concurrent_reconnect_and_close_never_leaks_toolsets() -
             async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
                 return {}
 
+            async def wait_for_action(
+                self, action_id: str, *, timeout_ms: int = 5_000, response_format: str = "json", rationale: str = ""
+            ) -> dict[str, Any]:
+                return {"state": "settled", "actionId": action_id}
+
+            async def drop_item(
+                self, items: list[dict[str, Any]], *, wait_timeout_ms: int = 15_000, response_format: str = "json", rationale: str = ""
+            ) -> dict[str, Any]:
+                return {"state": "settled", "dropped": items}
+
             async def reconnect(self) -> None:
                 pass
 
@@ -245,6 +265,16 @@ def test_mcp_bot_session_concurrent_reconnect_and_close_never_leaks_toolsets() -
 
             async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
                 return {}
+
+            async def wait_for_action(
+                self, action_id: str, *, timeout_ms: int = 5_000, response_format: str = "json", rationale: str = ""
+            ) -> dict[str, Any]:
+                return {"state": "settled", "actionId": action_id}
+
+            async def drop_item(
+                self, items: list[dict[str, Any]], *, wait_timeout_ms: int = 15_000, response_format: str = "json", rationale: str = ""
+            ) -> dict[str, Any]:
+                return {"state": "settled", "dropped": items}
 
             async def reconnect(self) -> None:
                 pass
@@ -333,12 +363,12 @@ def test_fake_bot_session_works_without_view_status_tool_and_factory_selects_ada
 
 def test_feed_status_to_ladder_records_position_and_inventory() -> None:
     ladder = LadderTracker()
-    feed_status_to_ladder(ladder, "Gunther", "not-a-dict")
+    feed_status_to_ladder(ladder, "Fireboy", "not-a-dict")
     assert ladder.highest_step == 0
 
     feed_status_to_ladder(
         ladder,
-        "Gunther",
+        "Fireboy",
         {
             "situation": {
                 "dimension": "the_nether",

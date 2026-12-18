@@ -50,7 +50,7 @@ Each agent uses `LiteLlm(model="openai/<model id>", api_base=<Lehmus /v1>, api_k
 - **Result (task 1.5, 2026-12-09):** an agent with `McpToolset` (`tool_filter=["view_status"]`) called `view_status` with `response_format: "json"` and reported the bot's exact position. ADK passes the whole `CallToolResult` to the model as a dict: `{"content": [], "structuredContent": {"response": {"format": "json", "data": {...}}, "notifications": ...}, "isError": false}`, so `structuredContent` reaches the model unchanged. The host's `tools/list` response is larger than the MCP SDK's default 1 MB SSE event limit, and ADK cannot pass `max_sse_event_size`, so the toolset lifts that SDK default (`streamable_http_client`) before connecting.
 
 ### 2. One process, one ADK `Runner` per agent, concurrent with asyncio
-An orchestrator process creates the 7 agents. During a run, the 4 player loops and the admin loop run as concurrent asyncio tasks, each with its own ADK session. Each loop drives its agent turn by turn: observe → intent → tool call → result. A run ends on time-box, dragon kill, interrupt or LLM unavailable (decision 15). After the run, the orchestrator calls the Proposer and then the Selector (when SIM is enabled).
+An orchestrator process creates the 6 agents. During a run, the 3 player loops and the admin loop run as concurrent asyncio tasks, each with its own ADK session. Each loop drives its agent turn by turn: observe → intent → tool call → result. A run ends on time-box, dragon kill, interrupt or LLM unavailable (decision 15). After the run, the orchestrator calls the Proposer and then the Selector (when SIM is enabled).
 - **Why:** each agent needs independent pacing, because long Minecraft actions block one player but not the others. Explicit asyncio loops also give us control over stop conditions and logging.
 - **Alternatives:**
   - ADK `ParallelAgent` of `LoopAgent`s: elegant, but harder to stop cleanly and to interleave the admin's periodic reviews.
@@ -66,10 +66,9 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 
 | Role | Bot name | Host port |
 |---|---|---|
-| Gatherer | `Gunther` | 25575 |
+| Portal-Nether | `Fireboy` | 25575 |
 | Miner-Smith | `WillSmith` | 25576 |
-| Portal-Nether | `Fireboy` | 25577 |
-| Pearls-Navigator | `Vihreakuula` | 25578 |
+| Pearls-Navigator | `Vihreakuula` | 25577 |
 
 - **Name rules, checked by a unit test:**
   - each name is 3–16 characters of `[A-Za-z0-9_]`
@@ -84,9 +83,8 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 | Role | Tools |
 |---|---|
 | **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `smelt_item`, `enter_nether_portal`, `enter_end_portal` |
-| Gatherer | none beyond the common set; its role is in its instructions (wood, food, wool and supplies for the team) |
+| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` (also gathers food, wood, wool and supplies for the team) |
 | Miner-Smith | `use_bucket` |
-| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` |
 | Pearls-Navigator | `barter`, `locate_stronghold` |
 | **End game, all roles** | `destroy_end_crystal`, `shoot_dragon`, `attack_dragon_perch`, `prepare_dragon_perch` |
 
@@ -128,9 +126,10 @@ Every mine-ai-mcp tool already requires a `rationale` argument: one sentence of 
 - **Our `before_tool_callback` runs before anything reaches the host:**
   1. It trims the rationale and joins any line breaks into one line.
   2. It refuses an empty rationale with "state why in rationale".
-  3. It refuses a rationale over 200 characters and asks for a shorter one. It never truncates.
-  4. It allows one game action per response. It counts the game-changing calls in one model response, lets the first through, and refuses the rest with "wait for the result of <first action> first". This avoids `RESULT_NOT_RETRIEVED` loops when the model emits parallel tool calls.
-  5. It then applies the role allow-list and the chat rules (decision 3).
+  3. If a rationale is over 200 characters, it cuts it at a word boundary and appends `...` so the host still sees at most 200 characters, marking `rationale_truncated: true` on the `intent` record.
+  4. A failure-streak guard counts consecutive real failures per player (ignoring handshake errors and pending waits; reset by any settled success): at 8 failures it refuses one non-survival action with a warning, and at 16 (and every 16 after) it blocks tools that failed at least 3 times for 5 turns, logging a `stuck` record.
+  5. It allows one game action per response. It counts the game-changing calls in one model response, lets the first through, and refuses the rest with "wait for the result of <first action> first". This avoids `RESULT_NOT_RETRIEVED` loops when the model emits parallel tool calls.
+  6. It then applies the role allow-list, game-rule and precondition checks (`pick_up_items`, `temporary_workstation`), `drop_item` `allow_equipped` defaulting, and the chat rules (appending the sender's position tag).
 - **The host checks the same schema again,** so the rule is enforced twice in code.
 - **Logging:**
   - Each rationale is logged as an `intent` record linked to its `tool_call`, with `kind: "action"` for game-changing tools and `kind: "info"` for information tools such as `view_status` and `wait_for_action`.
@@ -352,7 +351,7 @@ Graders probably have neither VPN access nor a Minecraft server, and "runs witho
   - a tool call with an over-long rationale
   - two parallel calls
   - malformed JSON
-- **The dry-run command:** `uv run python -m mcteam run --dry-run --minutes 1` runs all 7 agents against these fakes, with no server, Bun or Lehmus. It writes a normal `run.jsonl` and summary.
+- **The dry-run command:** `uv run python -m mcteam run --dry-run --minutes 1` runs all 6 agents against these fakes, with no server, Bun or Lehmus. It writes a normal `run.jsonl` and summary. `--sim` defaults to `off`; `--players` runs a role subset.
 - `pytest` covers the guards, the filter, the validator, SIM grading, the ladder mapping and redaction, all offline.
 - `ruff` (linter) and `ty` (type checker and language server) are included in the `dev` dependency group and run offline via `uv run ruff check` and `uv run ty check`.
 - README explains both commands first, before the full setup.
@@ -389,18 +388,17 @@ In the runs of 2026-12-16 and 2026-12-17 the bots acted on wrong game facts: an 
 ### 18. Team board and shared chest
 In the two 30-minute runs the players chased each other to hand items over (5 of 12 attempts in run 1 worked), a request was visible for one turn only, and nothing told a player what its team needed next. Code now writes a short board into every player's prompt header.
 - **The board is written by code only.** Players can't write to it, so it is not a channel between them. It holds:
-  - **Base:** the Gatherer's position at its first status, so it comes from the current run.
-  - **Chest:** the position of the first chest the Gatherer places within 30 blocks of the base, taken from the settled `place_block` result. Until then: "no chest yet".
+  - **Base:** the Portal-Nether player's position at its first status, so it comes from the current run.
+  - **Chest:** the position of the first chest placed near the base, taken from the settled `place_block` result. Until then: "no chest yet".
   - **Ladder steps done,** from the ladder tracker (decision 9), never from claims.
   - **This player's next step,** one line, with the rule line from decision 17 when the step is an item to craft.
 - **Next step, per role:** the first step in the role's range that the team has not reached.
 
   | Role | Own steps | When they are done, until step 11 |
   |---|---|---|
+  | Portal-Nether | 4–7 (plus food/wood/chest early) | help with the team's lowest missing step |
   | Miner-Smith | 1–3 | shields, then a diamond pickaxe for the Portal-Nether |
-  | Portal-Nether | 4–7 | help with the team's lowest missing step |
   | Pearls-Navigator | 8–10 | help with the team's lowest missing step |
-  | Gatherer | none | keep the chest stocked with food and wood, from the start |
 
   From step 11 all roles share the same next step. The texts are constants in code, one line per step, and hold no locations.
 - **The work is split from iron onwards.** Every player makes its own wood and stone tools, because waiting for one smith would have been slower in all logged runs. After that each works on its own steps. The Miner-Smith and the Portal-Nether both go for diamonds. No player waits for another: it smelts its own iron if nobody has delivered any.

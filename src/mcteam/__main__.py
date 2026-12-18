@@ -20,8 +20,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     run_p = sub.add_parser("run", help="Run the Minecraft agent team (or offline dry run)")
     run_p.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="Time-box in minutes (default: 30)")
-    run_p.add_argument("--sim", choices=("on", "off"), default="on", help="Enable or disable SIM between-run loop")
-    run_p.add_argument("--dry-run", action="store_true", help="Run all 7 agents offline against fakes")
+    run_p.add_argument("--sim", choices=("on", "off"), default="off", help="Enable or disable SIM between-run loop (default: off)")
+    run_p.add_argument("--players", help="Comma-separated roles to run, e.g. Portal-Nether,Miner-Smith (default: all three)")
+    run_p.add_argument("--dry-run", action="store_true", help="Run all 6 agents offline against fakes")
 
     watch_p = sub.add_parser("watch", help="Tail a run.jsonl file in colourised live view")
     watch_p.add_argument("path", nargs="?", help="Path to run.jsonl (default: latest under runs/)")
@@ -39,6 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 minutes=args.minutes,
                 sim_enabled=(args.sim == "on"),
                 dry_run=args.dry_run,
+                players=[p.strip() for p in args.players.split(",")] if args.players else None,
             )
         )
         ladder_max = result.summary.get("ladder", {}).get("max", 0)

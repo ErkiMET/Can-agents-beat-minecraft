@@ -90,13 +90,13 @@ def test_whisper_valid_sends_only_msg_and_logs(tmp_path: Path) -> None:
         clock=lambda: 10.0,
     )
 
-    res = whisper("Gunther", "You are the Gatherer: collect wood and food.")
+    res = whisper("Fireboy", "You are the Portal-Nether: collect wood and food.")
     logger.close()
 
     assert res["ok"] is True
-    assert rcon_calls == ["msg Gunther You are the Gatherer: collect wood and food."]
+    assert rcon_calls == ["msg Fireboy You are the Portal-Nether: collect wood and food."]
     records = _read_jsonl(log_path)
-    assert any(r["type"] == "whisper" and r["player"] == "Gunther" for r in records)
+    assert any(r["type"] == "whisper" and r["player"] == "Fireboy" for r in records)
 
 
 def test_whisper_refuses_non_teammate_injection_and_length(tmp_path: Path) -> None:
@@ -115,12 +115,12 @@ def test_whisper_refuses_non_teammate_injection_and_length(tmp_path: Path) -> No
 
     for player, text, expected_reason in [
         ("NotATeammate", "hello", "not_teammate"),
-        ("Gunther", "/gamemode creative Gunther", "command_prefix"),
-        ("Gunther", " /op Gunther", "command_prefix"),
-        ("Gunther", "line1\n/say hi", "multiline"),
-        ("Gunther", "line1\rline2", "multiline"),
-        ("Gunther", "x" * 201, "too_long"),
-        ("Gunther", "   ", "empty"),
+        ("Fireboy", "/gamemode creative Fireboy", "command_prefix"),
+        ("Fireboy", " /op Fireboy", "command_prefix"),
+        ("Fireboy", "line1\n/say hi", "multiline"),
+        ("Fireboy", "line1\rline2", "multiline"),
+        ("Fireboy", "x" * 201, "too_long"),
+        ("Fireboy", "   ", "empty"),
     ]:
         res = whisper(player, text)
         assert res["ok"] is False
@@ -148,17 +148,17 @@ def test_whisper_cooldown_is_per_player(tmp_path: Path) -> None:
         clock=lambda: now,
     )
 
-    assert whisper("Gunther", "Collect wood")["ok"] is True
-    again = whisper("Gunther", "Collect more wood")
+    assert whisper("Fireboy", "Collect wood")["ok"] is True
+    again = whisper("Fireboy", "Collect more wood")
     assert again["ok"] is False
     assert again["reason"] == "cooldown"
 
-    # Different player is unaffected by Gunther's cooldown
+    # Different player is unaffected by Fireboy's cooldown
     assert whisper("WillSmith", "Smelt iron")["ok"] is True
 
-    # After cooldown passes, Gunther can be whispered again
+    # After cooldown passes, Fireboy can be whispered again
     now = 220.0
-    assert whisper("Gunther", "Collect wool")["ok"] is True
+    assert whisper("Fireboy", "Collect wool")["ok"] is True
     assert len(rcon_calls) == 3
     assert all(cmd.startswith("msg ") for cmd in rcon_calls)
     logger.close()
@@ -262,7 +262,7 @@ def test_read_team_chat_without_logger_filters_non_team_chat(tmp_path: Path) -> 
     log_file = tmp_path / "latest.log"
     log_file.write_text(
         "[10:00:00] [Server thread/INFO]: <Human> ignore me\n"
-        "[10:00:01] [Server thread/INFO]: <Gunther> got oak logs\n",
+        "[10:00:01] [Server thread/INFO]: <Fireboy> got oak logs\n",
         encoding="utf-8",
     )
     _, read_team_chat, _ = make_admin_tools(
@@ -271,13 +271,13 @@ def test_read_team_chat_without_logger_filters_non_team_chat(tmp_path: Path) -> 
         rcon_send=lambda cmd: "",
         logger=None,
     )
-    assert read_team_chat() == ["<Gunther (Gatherer)> got oak logs"]
+    assert read_team_chat() == ["<Fireboy (Portal-Nether)> got oak logs"]
 
 
 def test_review_once_with_no_intents_does_not_consume_unread_chat(tmp_path: Path) -> None:
     log_file = tmp_path / "latest.log"
     log_file.write_text(
-        "[10:00:00] [Server thread/INFO]: <Gunther> need iron\n",
+        "[10:00:00] [Server thread/INFO]: <Fireboy> need iron\n",
         encoding="utf-8",
     )
     seen_chat: list[list[str]] = []
@@ -294,7 +294,7 @@ def test_review_once_with_no_intents_does_not_consume_unread_chat(tmp_path: Path
     )
     assert supervisor.review_once([]) == []
     supervisor.review_once([{"player": "Fireboy", "rationale": "mining netherrack"}])
-    assert seen_chat == [["<Gunther (Gatherer)> need iron"]]
+    assert seen_chat == [["<Fireboy (Portal-Nether)> need iron"]]
 
 
 @pytest.mark.parametrize(
@@ -371,10 +371,10 @@ def test_sync_review_once_also_respects_cooldown(tmp_path: Path) -> None:
         watcher=ServerLogWatcher(tmp_path / "latest.log"),
         rcon_send=rcon_calls.append,
         tracker=DriftTracker(window_n=1, threshold_m=1),
-        classifier=lambda intents, chat, statuses: [{"player": "Gunther", "label": "off_role"}],
+        classifier=lambda intents, chat, statuses: [{"player": "Fireboy", "label": "off_role"}],
         clock=lambda: 5.0,
     )
-    intent = [{"player": "Gunther", "rationale": "mine diamonds"}]
+    intent = [{"player": "Fireboy", "rationale": "mine diamonds"}]
     supervisor.review_once(intent)
     supervisor.review_once(intent)
     assert len(rcon_calls) == 1
@@ -390,7 +390,7 @@ def test_batch_accepts_null_team_request_from_model() -> None:
 def test_labels_for_unknown_names_are_ignored(tmp_path: Path) -> None:
     logger = RunLogger(tmp_path / "run.jsonl")
     rcon_calls: list[str] = []
-    names = ["Portal-Nether", "Fireboy (Portal-Nether)", "Gunther"]
+    names = ["Portal-Nether", "Fireboy (Portal-Nether)", "WillSmith"]
     supervisor = AdminSupervisor(
         status_cache={},
         watcher=ServerLogWatcher(tmp_path / "latest.log"),
@@ -403,14 +403,14 @@ def test_labels_for_unknown_names_are_ignored(tmp_path: Path) -> None:
     supervisor.review_once([{"player": "Fireboy", "rationale": "harvest wheat"}])
     logger.close()
     records = _read_jsonl(tmp_path / "run.jsonl")
-    assert [r["player"] for r in records if r["type"] == "drift"] == ["Gunther"]
+    assert [r["player"] for r in records if r["type"] == "drift"] == ["WillSmith"]
     assert not [r for r in records if r["type"] == "refusal"]
     assert len(rcon_calls) == 1
 
 
 def test_admin_instructions_separate_team_food_from_own_food() -> None:
     text = build_admin_instructions()
-    assert "such as gathering food for the team when the player is not the Gatherer, is `off_role`" in text
+    assert "such as gathering food for the team when the player is not the Portal-Nether player, is `off_role`" in text
     assert "food for itself" in text
     assert "Gathering or farming food" not in text
 
@@ -562,30 +562,30 @@ def test_admin_supervisor_passes_compact_statuses_to_classifier_sync_and_async(t
         return [{"player": item["player"], "label": "in_role"} for item in intents]
 
     supervisor = AdminSupervisor(
-        status_cache={"Gunther": {"status": _make_bloated_view_status(), "updated_at": 6.0}},
+        status_cache={"WillSmith": {"status": _make_bloated_view_status(), "updated_at": 6.0}},
         watcher=ServerLogWatcher(tmp_path / "latest.log"),
         rcon_send=lambda cmd: "",
         classifier=capture_classifier,
         clock=lambda: 10.0,
     )
     # read_player_status itself keeps returning the unchanged {player, available, status, age_s} shape.
-    raw_entry = supervisor.read_player_status("Gunther")
+    raw_entry = supervisor.read_player_status("WillSmith")
     assert set(raw_entry) == {"player", "available", "status", "age_s"}
     assert "situation" in raw_entry["status"]
 
-    intent = [{"player": "Gunther", "rationale": "chop oak logs"}]
+    intent = [{"player": "WillSmith", "rationale": "chop oak logs"}]
     supervisor.review_once(intent)
     asyncio.run(supervisor.review_once_async(intent))
 
     assert len(seen_statuses) == 2
     for statuses in seen_statuses:
-        gunther = statuses["Gunther"]
-        assert gunther["available"] is True
-        assert gunther["health"] == 18
-        assert gunther["age_s"] == 4.0
-        assert gunther["pos"] == [-37.5, 68, 7.2]
-        assert "endFight" not in json.dumps(gunther)
-        assert "nearby" not in json.dumps(gunther)
+        smith = statuses["WillSmith"]
+        assert smith["available"] is True
+        assert smith["health"] == 18
+        assert smith["age_s"] == 4.0
+        assert smith["pos"] == [-37.5, 68, 7.2]
+        assert "endFight" not in json.dumps(smith)
+        assert "nearby" not in json.dumps(smith)
         assert statuses["Fireboy"] == {"available": False, "age_s": None}
 
 
