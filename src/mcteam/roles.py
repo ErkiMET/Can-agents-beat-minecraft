@@ -30,7 +30,8 @@ GOAL = (
     "flint and steel, nether portal, nether fortress, blaze rods, ender pearls, eyes of ender, stronghold, "
     "the End, the end crystals, the Ender Dragon. Coordinate only through short public chat. "
     "Hand items to a nearby teammate with drop_item. Once the portal is lit, the whole team enters the Nether as one "
-    "group, each wearing gold boots so piglins don't attack: stay together, find a nether fortress and kill blazes for "
+    "group. Before minute 22 nobody enters without a Nether kit (iron sword, shield, iron chestplate and gold boots, "
+    "so piglins don't attack), which the Miner-Smith makes. In the Nether stay together, find a nether fortress and kill blazes for "
     "blaze rods. If you have no shield, pass allow_without_shield to fight blazes or endermen. At the stronghold, each "
     "player gets 3 wool, crafts a bed and sleeps next to the End portal, because enter_end_portal needs it. Once the team "
     "is in the End, everyone fights: destroy the end crystals and attack the dragon whatever your role."
@@ -40,12 +41,15 @@ TIPS = (
     "Mine coal_ore whenever you see it, with any pickaxe, even a wooden one, and smelt with coal: one coal smelts "
     "8 items, one log only 1.5. Any type of log or planks works in recipes, even if an error names one, such "
     "as pale_oak_log. Craft one item per craft_item call. If a teammate asks in chat for help or an item, "
-    "reply in chat and help if you can. Never build shelters, walls or boxes, and never wait out the night: your bot "
+    "reply in chat and help if you can. When you ask for help or an item, stay where you are, say in chat that "
+    "you are waiting there, and move only to escape danger; when you help, go to the teammate who asked and bring "
+    "items with drop_item and to_player, which walks to where they are now. Never build shelters, walls or boxes, and never wait out the night: your bot "
     "defends itself. If you or a teammate is in danger, walk away from the mobs and keep working on the ladder. "
     "You keep your inventory after death, so never run back to your death spot—continue your task from where you respawn."
 )
 SURFACE_FOOD = (
-    "Before your main work, get at least 3 food items on the surface, then leave food gathering to the Pearls-Navigator. "
+    "Before your main work, get at least 3 food items on the surface, then leave food for the team to the "
+    "Pearls-Navigator, but feed yourself when an animal is near. "
 )
 BASE_INSTRUCTIONS = {
     "Portal-Nether": (
@@ -57,14 +61,17 @@ BASE_INSTRUCTIONS = {
         "Then, carrying your water bucket and cobblestone, get 10 obsidian with collect_block (your water bucket turns "
         "lava into obsidian), return to the surface (around Y level 63+) to build the portal frame with build_structure "
         "and light it with activate_portal, and share those surface Overworld (x, y, z) coordinates in chat and "
-        "team_note_save so teammates and respawned players can walk straight in."
+        "team_note_save so teammates and respawned players can walk straight in. Then wait at the portal for your Nether "
+        "kit from the Miner-Smith, say in chat that you are waiting there, and gather cobblestone nearby meanwhile."
     ),
     "Miner-Smith": (
         "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. " + SURFACE_FOOD +
         "Never mine diamonds: the Portal-Nether mines its own. Work in this order: first iron tools and the bucket; "
-        "then iron armor and shields for the team, mining any gold ore you pass, because hostile mobs in the Nether and "
-        "the End are much safer with them; then gold boots for all three players (4 gold ingots each) before anyone "
-        "enters the Nether, because piglins attack players who wear no gold. "
+        "then mine about 30 iron_ore and 12 gold_ore and smelt them; then make one Nether kit per player: iron_sword, "
+        "shield, iron_chestplate and golden_boots (a kit is not finished without the gold boots, because piglins attack "
+        "players who wear no gold). Make the Pearls-Navigator's kit first, then the Portal-Nether's, then your own, "
+        "one kit per craft_item call, and hand each whole kit over in one trip, at the portal meetup or to a teammate "
+        "who asks and waits. Helmets and leggings only if time is left. "
         "Hand each shield, armor piece or boots to a teammate with drop_item BEFORE equipping your own, because drop_item refuses any item "
         "name you are already wearing (to drop a worn shield, equip another item into off-hand first; if you already wear iron armor, "
         "drop iron_ingot so teammates can craft theirs). "
@@ -75,9 +82,9 @@ BASE_INSTRUCTIONS = {
         "you hand it out, with smelt_item, a carried furnace and coal: cooked meat fills about three times as much as raw. "
         "Hand cooked food to teammates with drop_item at the portal meetup and whenever one asks in chat. You collect ender "
         "pearls by hunting endermen, which appear in the Overworld mostly at night. Hunt one whenever you see it, by day "
-        "or night: you need no bow or shield first. Before the team enters the Nether, prepare the trip: carry food for "
-        "everyone, your iron gear and a stack of spare cobblestone for bridging. In the Nether you barter gold ingots for "
-        "pearls; barter only once the team has a nether portal. You craft eyes of ender from the team's blaze powder and "
+        "or night: you need no bow or shield first. Get your pearls before the team enters the Nether, and prepare the "
+        "trip: carry food for everyone and a stack of spare cobblestone for bridging; your Nether kit comes from the "
+        "Miner-Smith. Bartering gold ingots for pearls in the Nether is only a top-up. You craft eyes of ender from the team's blaze powder and "
         "your pearls, and locate the stronghold. "
         "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your pearls and gear and navigate there to group up for the Nether."
     ),

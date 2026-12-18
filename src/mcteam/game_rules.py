@@ -18,6 +18,8 @@ from typing import Any
 
 from mcteam.world import MC_VERSION
 
+# Crafting materials worth lowering a craft for; one-member ingredients only, never "any planks".
+SCARCE = frozenset({"iron_ingot", "gold_ingot", "copper_ingot", "diamond", "netherite_ingot"})
 CRAFT_ERROR_CODES = frozenset({"CRAFT_PLAN_UNAVAILABLE", "CRAFT_MATERIALS_MISSING"})
 MAX_RULES_PER_RESULT = 3
 RULE_REPEAT_S = 300.0
@@ -173,7 +175,8 @@ class GameRules:
                 if n and ingredient.members <= self.planks:
                     return None  # one wood's planks may come from carried logs, which the original error handles
                 if n:
-                    short.append(f"{n} {ingredient.label}")
+                    (only,) = ingredient.members if len(ingredient.members) == 1 else (None,)
+                    short.append(f"{n} {ingredient.label}" + (f" (you carry {carried.get(only, 0)})" if only else ""))
         planks += 4 * needs_table + 2 * math.ceil(max(0, sticks - have["stick"]) / 4)
         logs += math.ceil(max(0, planks - sum(have[m] for m in self.planks)) / 4)
         if (gap := logs - sum(have[m] for m in self.logs)) > 0:
@@ -181,6 +184,28 @@ class GameRules:
         if not short:
             return None
         return f"Not crafted. {'; '.join(recipes)}. You are missing: {', '.join(short)}."
+
+
+    def affordable(self, items: Iterable[tuple[str, int]], carried: Mapping[str, int] | None) -> list[tuple[str, int]] | None:
+        """Craft counts lowered, in the order given, to what the carried ingots and diamonds make; None if unknown.
+
+        Wood is not counted: planks and sticks come from logs along the way, and craft_error explains missing wood.
+        """
+        if carried is None:
+            return None
+        have = Counter({name: n for name, n in carried.items() if name in SCARCE})
+        lowered = []
+        for name, count in items:
+            recipe = self.recipes.get(_short(name))
+            scarce = [(next(iter(i.members)), n) for i, n in recipe.needs if len(i.members) == 1 and i.members <= SCARCE] if recipe else []
+            if recipe is None or not scarce:
+                lowered.append((name, count))
+                continue
+            batches = min(math.ceil(count / recipe.makes), *(have[m] // n for m, n in scarce))
+            for member, n in scarce:
+                have[member] -= batches * n
+            lowered.append((name, min(count, batches * recipe.makes)))
+        return lowered
 
 
 def _read(archive: zipfile.ZipFile) -> GameRules:

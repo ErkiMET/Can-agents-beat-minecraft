@@ -157,9 +157,9 @@ def test_hint_ignores_item_names_used_as_plain_words(rules: GameRules):
 
 def test_craft_error_names_what_is_missing(rules: GameRules):
     text = rules.craft_error([("shield", 1)], {"oak_planks": 4, "pale_oak_planks": 2})
-    assert text is not None and text.endswith("You are missing: 1 iron_ingot.")
+    assert text is not None and text.endswith("You are missing: 1 iron_ingot (you carry 0).")
     text = rules.craft_error([("shears", 1)], {"stick": 3})
-    assert text is not None and text.endswith("You are missing: 2 iron_ingot.")
+    assert text is not None and text.endswith("You are missing: 2 iron_ingot (you carry 0).")
 
 
 def test_craft_error_counts_wood_in_logs_of_any_kind(rules: GameRules):
@@ -363,7 +363,7 @@ def test_model_sees_clear_error_while_log_keeps_the_original(
     asyncio.run(PlayerLoop(role, agent, read_events, read_status, logger=logger).run_turn(1))
     logger.close()
 
-    assert seen[0]["error"].endswith("You are missing: 1 iron_ingot.")
+    assert seen[0]["error"].endswith("You are missing: 1 iron_ingot (you carry 0).")
     assert seen[0]["rules"] == "furnace: 8 cobblestone or blackstone"
     recs = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     result = next(r for r in recs if r["type"] == "tool_result")

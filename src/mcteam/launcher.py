@@ -483,6 +483,8 @@ async def run_team(
                 rules=rules,
                 carried_fn=_carried,
                 dimension_fn=_dimension,
+                status_fn=_status,
+                elapsed_fn=lambda: time.monotonic() - started_at,
                 find_blocks=session.find_blocks,
                 eat_food=session.eat_food,
                 wait_for_action=session.wait_for_action,

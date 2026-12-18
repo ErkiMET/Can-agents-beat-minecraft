@@ -80,7 +80,82 @@ FULL_FOOD = 18  # health only regenerates from here
 MAX_CODE_BITES = 10
 CODE_BITE_RATIONALE = "eat to a full food bar"
 OUT_OF_FOOD_HINT = f"ask {BOTS['Pearls-Navigator']} (Pearls-Navigator) for cooked food in chat"
+SURFACE_HUNT_HINT = "go up to the surface (Y 63 or higher) and hunt animals for food"
 OUT_OF_FUEL_HINT = "mine coal_ore nearby: any pickaxe works, and one coal smelts 8 items"
+# Potato is left out: zombies drop it rarely, and a zombie is no food source to hunt.
+RAW_MEATS = frozenset(RAW_TO_COOKED) - {"potato"}
+FOOD_ITEMS = frozenset({*RAW_TO_COOKED, *RAW_TO_COOKED.values(), "bread", "apple"})
+FOOD_RESERVE = 3
+FOOD_RESERVE_REFUSAL = (
+    f"you keep your last {FOOD_RESERVE} food items as a reserve, so this food stays with you; "
+    "tell the teammate in chat to hunt the nearest animal or ask the Pearls-Navigator"
+)
+
+
+NETHER_KIT_CAP_S = 22 * 60
+# The Nether kit (decision 3): each slot is met by any of its items, worn or carried.
+NETHER_KIT = {
+    "gold_boots": ("golden_boots",),
+    "iron_chestplate": ("iron_chestplate", "diamond_chestplate", "netherite_chestplate"),
+    "shield": ("shield",),
+    "iron_sword": ("iron_sword", "diamond_sword", "netherite_sword"),
+}
+CRAFT_LOWERED_NOTE = "craft counts lowered to what your carried ingots make; hand this kit over, then craft the next"
+
+
+def missing_kit(carried: Mapping[str, int] | None) -> list[str] | None:
+    """The Nether kit items a player lacks, or None when its inventory is unknown."""
+    if carried is None:
+        return None
+    return [slot for slot, items in NETHER_KIT.items() if not any(carried.get(i) for i in items)]
+
+
+def nether_kit_refusal(role_name: str, missing: list[str]) -> str:
+    then = (
+        "craft them yourself first"
+        if role_name == "Miner-Smith"
+        else f"wait at the portal and say in chat that you are waiting there for your kit from {BOTS['Miner-Smith']}"
+    )
+    return f"no Nether before minute 22 without your kit; missing: {', '.join(missing)}; {then}"
+
+
+def out_of_food_hint(role_name: str, status: Any, rules: GameRules | None) -> str:
+    """The hint after EAT_FOOD_MISSING: hunt a food animal in view, else (Pearls-Navigator) go up and hunt, else ask."""
+    if rules is not None:
+        mobs = extract_status_snapshot(status)["nearby"]["mobs"]
+        for mob in sorted(mobs, key=lambda m: m["distance"] if isinstance(m.get("distance"), int | float) else float("inf")):
+            name = mob["name"].lower().removeprefix("minecraft:")
+            meats = sorted(rules.drops.get(name, set()) & RAW_MEATS)
+            if meats:
+                dist = mob.get("distance")
+                where = f"{dist:.0f} blocks away" if isinstance(dist, int | float) else "nearby"
+                return f"hunt the {name} {where} for food with collect_mob_drop (mob_name={name}, drop_name={meats[0]})"
+    return SURFACE_HUNT_HINT if role_name == "Pearls-Navigator" else OUT_OF_FOOD_HINT
+
+
+def keep_food_reserve(items: Any, carried: Mapping[str, int] | None) -> list[Any] | None:
+    """drop_item items with food counts lowered so FOOD_RESERVE food items stay carried; None when nothing changes."""
+    if carried is None or not isinstance(items, list):
+        return None
+    spare = sum(n for name, n in carried.items() if name in FOOD_ITEMS) - FOOD_RESERVE
+    kept: list[Any] = []
+    changed = False
+    for item in items:
+        name = str(item.get("item_name")).lower().removeprefix("minecraft:") if isinstance(item, dict) else None
+        if name not in FOOD_ITEMS:
+            kept.append(item)
+            continue
+        count = item.get("count")
+        have = carried.get(name, 0)
+        want = min(count, have) if isinstance(count, int) and not isinstance(count, bool) else have  # omitted: all
+        give = max(0, min(want, spare))
+        spare -= give
+        changed = changed or give < want
+        if give:
+            kept.append({**item, "count": give})
+        elif not want:
+            kept.append(item)  # not carried: the game reports it, not us
+    return kept if changed else None
 
 
 def _eating(result: Any) -> dict[str, Any] | None:
@@ -605,6 +680,8 @@ def create_player_agent(
     carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
     dimension_fn: Callable[[], str | None] = lambda: None,
     *,
+    status_fn: Callable[[], Any] = lambda: None,
+    elapsed_fn: Callable[[], float | None] = lambda: None,
     find_blocks: Callable[..., Any] | None = None,
     eat_food: Callable[..., Any] | None = None,
     wait_for_action: Callable[..., Any] | None = None,
@@ -636,8 +713,61 @@ def create_player_agent(
         guards.record_result("collect_block", "no_water_bucket")
         return {"error": message}
 
+    def _call_key(tool_name: str, tool_context: Any) -> str:
+        cid = getattr(tool_context, "function_call_id", None)
+        return str(cid) if cid is not None else tool_name
+
+    lowered_requests: dict[str, tuple[Any, str]] = {}  # call key -> (the items the player asked for, note)
+
+    def _food_reserve(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
+        """Lower the food in a drop_item call so the giver keeps FOOD_RESERVE food, or refuse it (decision 17)."""
+        if (getattr(tool, "name", None) or str(tool)) != "drop_item":
+            return None
+        kept = keep_food_reserve(args.get("items"), carried_fn())
+        if kept is None:
+            return None
+        if not kept:
+            if run_logger is not None:
+                run_logger.log("refusal", player=role.bot, role=role.role, tool="drop_item", reason="food_reserve", detail=FOOD_RESERVE_REFUSAL)
+            guards.record_result("drop_item", "food_reserve")
+            return {"error": FOOD_RESERVE_REFUSAL}
+        note = f"food lowered so you keep {FOOD_RESERVE} food items as a reserve"
+        lowered_requests[_call_key("drop_item", tool_context)] = (args["items"], note)
+        args["items"] = kept
+        return None
+
+    def _lower_craft(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
+        """Lower a craft_item batch to what the carried ingots make: mine-ai-mcp crafts nothing from a short batch."""
+        items = args.get("items")
+        if (getattr(tool, "name", None) or str(tool)) != "craft_item" or rules is None or not isinstance(items, list):
+            return None
+        if not all(isinstance(i, dict) for i in items):
+            return None
+        asked = _requested_crafts(None, args)
+        lowered = rules.affordable(asked, carried_fn())
+        if lowered is None or lowered == asked or not any(n for _, n in lowered):
+            return None  # nothing to lower, or nothing makeable: the craft error explains it
+        lowered_requests[_call_key("craft_item", tool_context)] = (items, CRAFT_LOWERED_NOTE)
+        args["items"] = [{**item, "count": n} for item, (_, n) in zip(items, lowered, strict=True) if n]
+        return None
+
+    def _nether_kit(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
+        """Refuse the Nether without the kit until minute 22 (decision 17, use 5)."""
+        if (getattr(tool, "name", None) or str(tool)) != "enter_nether_portal":
+            return None
+        elapsed = elapsed_fn()
+        missing = missing_kit(carried_fn())
+        if elapsed is None or elapsed >= NETHER_KIT_CAP_S or not missing:
+            return None
+        message = nether_kit_refusal(role.role, missing)
+        if run_logger is not None:
+            run_logger.log("refusal", player=role.bot, role=role.role, tool="enter_nether_portal", reason="nether_kit", detail=message)
+        guards.record_result("enter_nether_portal", "nether_kit")
+        return {"error": message}
+
     before_callbacks: list[Callable[..., Any]] = [
-        guards.before_tool_callback, _obsidian_needs_water, wrapper.before_tool_callback,
+        guards.before_tool_callback, _obsidian_needs_water, _food_reserve, _lower_craft, _nether_kit,
+        wrapper.before_tool_callback,
     ]
     after_callback: Callable[..., Any] = wrapper.after_tool_callback
     on_error_callback: Callable[..., Any] | list[Callable[..., Any]] = guards.on_tool_error_callback
@@ -646,10 +776,6 @@ def create_player_agent(
         executed_calls: set[str] = set()
         swapped_calls: dict[str, str] = {}  # call key -> note telling the model what ran instead
         hints = RuleHints(rules) if rules else None
-
-        def _call_key(tool_name: str, tool_context: Any) -> str:
-            cid = getattr(tool_context, "function_call_id", None)
-            return str(cid) if cid is not None else tool_name
 
         def _log_tool_call(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
             tool_name = getattr(tool, "name", None) or str(tool)
@@ -664,6 +790,8 @@ def create_player_agent(
                     args["food_name"] = cooked
                     swapped_calls[key] = f"this call eats {cooked} instead of {food}: cooked food fills more"
                     extra["requested_food"] = food
+            if key in lowered_requests:
+                extra["requested_items"], swapped_calls[key] = lowered_requests.pop(key)
             asked = str(args.get("block_name")).strip().lower().removeprefix("minecraft:")
             anywhere = tool_name == "collect_block" and all(args.get(axis) is None for axis in "xyz")
             # Natural cobblestone is mostly spawner-room walls; stone is everywhere and drops the same item.
@@ -797,7 +925,7 @@ def create_player_agent(
                 if bite_note:
                     lines.append(bite_note)
             if err == "EAT_FOOD_MISSING":
-                lines.append(OUT_OF_FOOD_HINT)
+                lines.append(out_of_food_hint(role.role, status_fn(), rules))
             if err == "SMELT_FUEL_MISSING":
                 lines.append(OUT_OF_FUEL_HINT)
             if err == "STANCE_AIRBORNE":
@@ -823,6 +951,7 @@ def create_player_agent(
                     why = rules.craft_error(crafts, carried_fn(), needs_table)
                     if why is not None:
                         override = {"state": "settled", "code": "CRAFT_MATERIALS_MISSING", "error": why}
+                        fields["craft_explained"] = why
                         explained = [name for name, _ in crafts]
                 lines += hints.for_call(args, skip=explained)
             if lines:

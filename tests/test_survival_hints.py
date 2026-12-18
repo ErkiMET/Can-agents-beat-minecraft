@@ -6,9 +6,16 @@ from typing import Any
 import pytest
 
 from mcteam.fakes import FakeLlm
+from mcteam.game_rules import GameRules
 from mcteam.guards import make_player_guards
 from mcteam.log import RunLogger
-from mcteam.player import PlayerLoop, create_player_agent, water_hint
+from mcteam.player import (
+    PlayerLoop,
+    create_player_agent,
+    keep_food_reserve,
+    out_of_food_hint,
+    water_hint,
+)
 from mcteam.roles import Role
 
 
@@ -245,9 +252,113 @@ def test_raw_food_is_eaten_when_nothing_cooked_is_known(tmp_path, carried: dict[
 
 
 def test_out_of_food_says_to_ask_the_pearls_navigator(tmp_path):
-    """Scenario "Out of food" (player-agents requirement "Hints after failed eating and smelting")."""
+    """Scenario "Out of food with no animal in view" (player-agents requirement "Hints after failed eating and smelting")."""
     _, seen, _, _ = _run_call(tmp_path, "eat_food", {"food_name": "bread", "rationale": "Eat"}, _failed("EAT_FOOD_MISSING"))
     assert "ask Vihreakuula" in seen[0]["rules"] and "cooked food in chat" in seen[0]["rules"]
+
+
+_RULES = GameRules(drops={"cow": {"beef", "leather"}, "zombie": {"rotten_flesh", "potato"}, "sheep": {"mutton", "white_wool"}})
+
+
+def _with_mobs(*mobs: tuple[str, float]) -> dict[str, Any]:
+    return {"situation": {"nearby": {"mobs": [{"name": n, "distance": d} for n, d in mobs]}}}
+
+
+def test_out_of_food_with_an_animal_in_view():
+    """Scenario "Out of food with an animal in view": the nearest food mob is named, a zombie with potatoes is not."""
+    hint = out_of_food_hint("Portal-Nether", _with_mobs(("sheep", 12.0), ("minecraft:cow", 6.0), ("zombie", 2.0)), _RULES)
+    assert "cow 6 blocks away" in hint and "drop_name=beef" in hint and "Vihreakuula" not in hint
+
+
+@pytest.mark.parametrize(
+    ("role_name", "expected"),
+    [("Pearls-Navigator", "go up to the surface"), ("Miner-Smith", "ask Vihreakuula")],
+)
+@pytest.mark.parametrize(
+    ("status", "rules"),
+    [(_with_mobs(("zombie", 2.0)), _RULES), (_with_mobs(("cow", 6.0)), None), (None, _RULES)],
+    ids=["no_food_mob", "no_game_data", "no_status"],
+)
+def test_out_of_food_without_a_food_animal(role_name: str, expected: str, status: Any, rules: GameRules | None):
+    """Scenarios "The food carrier runs out underground" and "Unknown status or game data"."""
+    assert expected in out_of_food_hint(role_name, status, rules)
+
+
+@pytest.mark.parametrize(
+    ("items", "carried", "expected"),
+    [
+        ([{"item_name": "cooked_mutton", "count": 7}], {"cooked_mutton": 8}, [{"item_name": "cooked_mutton", "count": 5}]),
+        ([{"item_name": "cooked_mutton"}], {"cooked_mutton": 8}, [{"item_name": "cooked_mutton", "count": 5}]),
+        ([{"item_name": "bread", "count": 1}], {"bread": 2, "apple": 1}, []),
+        (
+            [{"item_name": "cooked_beef", "count": 4}, {"item_name": "iron_chestplate"}],
+            {"cooked_beef": 4, "iron_chestplate": 1},
+            [{"item_name": "cooked_beef", "count": 1}, {"item_name": "iron_chestplate"}],
+        ),
+        ([{"item_name": "cooked_beef", "count": 2}], {"cooked_beef": 6}, None),
+        ([{"item_name": "iron_ingot", "count": 5}], {"iron_ingot": 5}, None),
+        ([{"item_name": "cooked_beef", "count": 4}], None, None),
+    ],
+    ids=["almost_all", "count_omitted", "nothing_to_spare", "food_and_gear", "enough_left", "no_food", "unknown_inventory"],
+)
+def test_keep_food_reserve(items: list[Any], carried: dict[str, int] | None, expected: list[Any] | None):
+    """Requirement "Food hand-overs keep a reserve": counts are lowered so 3 food items stay carried."""
+    assert keep_food_reserve(items, carried) == expected
+
+
+def _run_drop(tmp_path, items: list[Any], carried: dict[str, int]) -> tuple[list[dict[str, Any]], list[Any], list[Any]]:
+    import json
+
+    dropped: list[Any] = []
+    seen: list[Any] = []
+
+    def drop_item(items: list[Any], rationale: str = "", **kwargs: Any) -> dict[str, Any]:
+        dropped.append(items)
+        return {"state": "settled", "output": {"result": {"status": "succeeded"}}}
+
+    class _Llm(FakeLlm):
+        async def generate_content_async(self, llm_request, stream: bool = False):
+            for c in llm_request.contents or []:
+                seen.extend(p.function_response.response for p in c.parts or [] if p.function_response is not None)
+            async for r in super().generate_content_async(llm_request, stream=stream):
+                yield r
+
+    role = Role(role="Pearls-Navigator", bot="Vihreakuula", port=25577, instructions="You are Vihreakuula.",
+                tools=frozenset({"drop_item"}))
+    logger = RunLogger(tmp_path / "run.jsonl")
+    args = {"items": items, "to_player": "WillSmith", "rationale": "Share food"}
+    agent = create_player_agent(
+        role,
+        model=_Llm(responses=[FakeLlm.tool_call_response("drop_item", args), FakeLlm.text_response("ok")]),
+        tools=[drop_item], guards=make_player_guards(role, logger), logger=logger, carried_fn=lambda: carried,
+    )
+
+    async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"events": []}
+
+    async def read_status(*, response_format: str, rationale: str) -> dict[str, Any]:
+        return {"situation": {"vitals": {"health": 20, "food": 20}}}
+
+    asyncio.run(PlayerLoop(role, agent, read_events, read_status, logger=logger).run_turn(1))
+    logger.close()
+    return [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()], seen, dropped
+
+
+def test_giving_away_almost_everything_is_lowered(tmp_path):
+    """Scenario "Giving away almost everything" (player-agents requirement "Food hand-overs keep a reserve")."""
+    records, seen, dropped = _run_drop(tmp_path, [{"item_name": "cooked_mutton", "count": 7}], {"cooked_mutton": 8})
+    assert dropped == [[{"item_name": "cooked_mutton", "count": 5}]]
+    call = next(r for r in records if r["type"] == "tool_call")
+    assert call["requested_items"] == [{"item_name": "cooked_mutton", "count": 7}]
+    assert "reserve" in seen[0]["rules"]
+
+
+def test_nothing_to_spare_is_refused(tmp_path):
+    """Scenario "Nothing to spare" (player-agents requirement "Food hand-overs keep a reserve")."""
+    records, seen, dropped = _run_drop(tmp_path, [{"item_name": "bread", "count": 1}], {"bread": 3})
+    assert dropped == []
+    assert [r["reason"] for r in records if r["type"] == "refusal"] == ["food_reserve"]
+    assert "reserve" in seen[0]["error"]
 
 
 def test_out_of_fuel_says_to_mine_coal(tmp_path):

@@ -152,14 +152,17 @@ def test_ladder_duties_have_one_owner_each():
     """Scenario "Ladder duties have one owner each" (player-agents spec, design decision 3 role split)."""
     texts = {role: text.lower() for role, text in BASE_INSTRUCTIONS.items()}
     assert [r for r, t in texts.items() if "mine 3 diamonds" in t] == ["Portal-Nether"]
-    assert all("wait" not in t for t in texts.values() if "diamond" in t)
+    # Nobody waits on the way to diamonds; the Portal-Nether waits only for its Nether kit, after the portal.
+    assert "wait" not in texts["Portal-Nether"].split("obsidian with collect_block")[0]
     goal = GOAL.lower()
     assert "fortress" in goal and "blaze rods" in goal and "whole team" in goal and "one group" in goal
     assert all("wool" not in t for t in texts.values())
     # The only wool is the stronghold bed in the shared goal.
     assert goal.count("wool") == 1 and goal.index("stronghold") < goal.index("wool")
     smith = texts["Miner-Smith"].split("work in this order")[1]
-    assert smith.index("iron tools") < smith.index("armor") < smith.index("gold boots")
+    assert smith.index("iron tools") < smith.index("gold_ore") < smith.index("nether kit")
+    navigator = texts["Pearls-Navigator"]
+    assert "endermen" in navigator and "pearls before the team enters the nether" in navigator
     assert "never mine diamonds" in texts["Miner-Smith"]
     portal = texts["Portal-Nether"]
     assert portal.index("iron pickaxe") < portal.index("mine 3 diamonds") < portal.index("obsidian with collect_block")
@@ -173,10 +176,36 @@ def test_food_duties_have_one_owner():
     navigator = texts["Pearls-Navigator"]
     assert "cook" in navigator and "portal meetup" in navigator and "drop_item" in navigator
     assert [r for r, t in texts.items() if "at least 3 food items on the surface" in t] == ["Portal-Nether", "Miner-Smith"]
+    assert [r for r, t in texts.items() if "feed yourself when an animal is near" in t] == ["Portal-Nether", "Miner-Smith"]
     assert "before mining" not in TIPS.lower() and "food early" not in TIPS.lower()
+
+
+def test_meeting_rule_in_every_role():
+    """Scenario "Meeting rule in every role" (player-agents requirement "The player who asks for help waits")."""
+    roles = load_roles(ROOT / "memory/harness.json")
+    assert len(roles) == 3
+    for r in roles:
+        assert "stay where you are" in r.instructions and "waiting there" in r.instructions
+        assert "drop_item and to_player" in r.instructions
 
 
 def test_every_role_is_told_to_smelt_with_coal():
     """Scenario "Coal for smelting" (player-agents requirement "Food and fuel duties")."""
     roles = load_roles(ROOT / "memory/harness.json")
     assert all("coal_ore" in r.instructions and "any pickaxe" in r.instructions for r in roles)
+
+
+def test_nether_kit_order_and_contents():
+    """Scenario "Kit order and contents" (player-agents requirement "Nether kits")."""
+    smith = BASE_INSTRUCTIONS["Miner-Smith"].lower()
+    for item in ("iron_sword", "shield", "iron_chestplate", "golden_boots", "12 gold_ore"):
+        assert item in smith
+    assert smith.index("pearls-navigator's kit first") < smith.index("then the portal-nether's") < smith.index("then your own")
+    assert "hand each whole kit over in one trip" in smith
+
+
+def test_waiting_for_the_kit():
+    """Scenario "Waiting for the kit" (player-agents requirement "Nether kits")."""
+    assert "before minute 22 nobody enters without a nether kit" in GOAL.lower()
+    portal = BASE_INSTRUCTIONS["Portal-Nether"].lower()
+    assert "wait at the portal for your nether kit" in portal and "gather cobblestone" in portal
