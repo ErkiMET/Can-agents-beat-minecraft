@@ -385,6 +385,49 @@ def test_model_sees_clear_error_while_log_keeps_the_original(
 def test_cobblestone_request_mines_stone_in_the_overworld(
     tmp_path: Path, dimension: str | None, extra: dict[str, int], mined: str
 ):
+    args = {"block_name": "minecraft:cobblestone" if not extra else "cobblestone", "rationale": "For tools", **extra}
+    ran, call, seen = _run_collect(tmp_path, args, dimension)
+    assert [name.removeprefix("minecraft:") for name in ran] == [mined]
+    assert call["args"]["block_name"] == ran[0]
+    if mined == "stone":
+        assert call["requested_block"] == "cobblestone"
+        assert "drops cobblestone" in seen[0]["rules"]
+    else:
+        assert "requested_block" not in call
+        assert "rules" not in seen[0]
+
+
+@pytest.mark.parametrize(
+    ("asked", "mined"),
+    [
+        ("raw_iron", "iron_ore"), ("minecraft:raw_gold", "gold_ore"), ("raw_copper", "copper_ore"),
+        ("diamond", "diamond_ore"), ("coal", "coal_ore"), ("lapis_lazuli", "lapis_ore"),
+        ("redstone", "redstone_ore"), ("emerald", "emerald_ore"), ("flint", "gravel"),
+    ],
+)
+def test_item_name_mines_the_block_that_drops_it(tmp_path: Path, asked: str, mined: str):
+    ran, call, seen = _run_collect(tmp_path, {"block_name": asked, "rationale": "For tools"}, "the_nether")
+    assert ran == [mined]
+    assert call["args"]["block_name"] == mined
+    item = asked.removeprefix("minecraft:")
+    assert call["requested_block"] == item
+    assert f"mines {mined}" in seen[0]["rules"] and f"drops {item}" in seen[0]["rules"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{"block_name": "iron_ore"}, {"block_name": "gravel"}, {"block_name": "diamond_ore"},
+     {"block_name": "raw_iron", "x": 1, "y": 12, "z": 2}],
+)
+def test_block_names_and_exact_cells_are_not_swapped(tmp_path: Path, args: dict[str, Any]):
+    ran, call, seen = _run_collect(tmp_path, {**args, "rationale": "For tools"}, "overworld")
+    assert ran == [args["block_name"]]
+    assert "requested_block" not in call
+    assert "rules" not in seen[0]
+
+
+def _run_collect(tmp_path: Path, args: dict[str, Any], dimension: str | None) -> tuple[list[str], dict[str, Any], list[Any]]:
+    """Run one player turn that calls collect_block with `args`; return blocks mined, the logged call, results seen."""
     ran: list[str] = []
     seen: list[Any] = []
 
@@ -400,7 +443,6 @@ def test_cobblestone_request_mines_stone_in_the_overworld(
                 yield r
 
     role, logger = _smith(), RunLogger(tmp_path / "run.jsonl")
-    args = {"block_name": "minecraft:cobblestone" if not extra else "cobblestone", "rationale": "For tools", **extra}
     agent = create_player_agent(
         role,
         model=_Llm(responses=[FakeLlm.tool_call_response("collect_block", args), FakeLlm.text_response("ok")]),
@@ -420,11 +462,4 @@ def test_cobblestone_request_mines_stone_in_the_overworld(
     logger.close()
 
     call = next(r for r in map(json.loads, (tmp_path / "run.jsonl").read_text().splitlines()) if r["type"] == "tool_call")
-    assert [name.removeprefix("minecraft:") for name in ran] == [mined]
-    assert call["args"]["block_name"] == ran[0]
-    if mined == "stone":
-        assert call["requested_block"] == "cobblestone"
-        assert "drops cobblestone" in seen[0]["rules"]
-    else:
-        assert "requested_block" not in call
-        assert "rules" not in seen[0]
+    return ran, call, seen

@@ -39,6 +39,13 @@ DEFAULT_WAIT_TIMEOUT_MS = 30_000
 DEFAULT_MAX_WAIT_TIMEOUT_MS = 60_000
 MAX_MARKDOWN_CONTENT_CHARS = 1500
 COBBLESTONE_SWAP_NOTE = "this call mines stone, not cobblestone blocks: stone drops cobblestone and is safer to find"
+# collect_block matches block names only, so an item name finds nothing and explores until cancelled (decision 17).
+# mine-ai-mcp's `_ore` names also match the deepslate variant.
+ITEM_TO_BLOCK = {
+    **{item: f"{item.removeprefix('raw_')}_ore" for item in ("raw_iron", "raw_gold", "raw_copper", "diamond", "coal", "redstone", "emerald")},
+    "lapis_lazuli": "lapis_ore",
+    "flint": "gravel",
+}
 STANCE_AIRBORNE_HINT = (
     "STANCE_AIRBORNE is harmless: it is safe to move and nothing bad happens if you do. "
     "Use navigate to walk a few blocks to open ground, then repeat what you were doing."
@@ -540,7 +547,7 @@ def create_player_agent(
 
     if run_logger is not None:
         executed_calls: set[str] = set()
-        swapped_calls: set[str] = set()
+        swapped_calls: dict[str, str] = {}  # call key -> note telling the model what ran instead
         hints = RuleHints(rules) if rules else None
 
         def _call_key(tool_name: str, tool_context: Any) -> str:
@@ -552,16 +559,22 @@ def create_player_agent(
             key = _call_key(tool_name, tool_context)
             executed_calls.add(key)
             extra: dict[str, Any] = {}
+            asked = str(args.get("block_name")).strip().lower().removeprefix("minecraft:")
+            anywhere = tool_name == "collect_block" and all(args.get(axis) is None for axis in "xyz")
             # Natural cobblestone is mostly spawner-room walls; stone is everywhere and drops the same item.
             if (
-                tool_name == "collect_block"
-                and str(args.get("block_name")).strip().lower().removeprefix("minecraft:") == "cobblestone"
-                and all(args.get(axis) is None for axis in "xyz")
+                anywhere
+                and asked == "cobblestone"
                 and str(dimension_fn()).lower().removeprefix("minecraft:") == "overworld"
             ):
                 args["block_name"] = "stone"
-                swapped_calls.add(key)
+                swapped_calls[key] = COBBLESTONE_SWAP_NOTE
                 extra["requested_block"] = "cobblestone"
+            elif anywhere and asked in ITEM_TO_BLOCK:
+                block = ITEM_TO_BLOCK[asked]
+                args["block_name"] = block
+                swapped_calls[key] = f"this call mines {block}, because {asked} is not a block: {block} drops {asked}"
+                extra["requested_block"] = asked
             run_logger.log(
                 "tool_call",
                 player=role.bot,
@@ -671,8 +684,8 @@ def create_player_agent(
             err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
-            lines = [COBBLESTONE_SWAP_NOTE] if key in swapped_calls else []
-            swapped_calls.discard(key)
+            note = swapped_calls.pop(key, None)
+            lines = [note] if note else []
             if err == "STANCE_AIRBORNE":
                 lines.append(STANCE_AIRBORNE_HINT)
             if (
