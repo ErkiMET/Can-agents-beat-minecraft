@@ -285,6 +285,8 @@ class HostManager:
         self.procs: list[tuple[str, Any]] = []
         # Set by stop(): a mid-run restart runs in a thread that teardown cannot cancel.
         self._stopping = threading.Event()
+        # Serialize host restarts so concurrent bun startups don't trip the 5 s heartbeat watchdog.
+        self._restart_lock = threading.Lock()
 
     def verify_commit(self) -> str:
         """Verify `mine-ai-mcp` HEAD matches `pinned_commit`."""
@@ -357,16 +359,17 @@ class HostManager:
 
     def restart_host(self, bot: str, port: int) -> None:
         """Stop any existing host process for `bot` and start a new one with the same `--data-root`."""
-        remaining: list[tuple[str, Any]] = []
-        for name, proc in self.procs:
-            if name == bot:
-                _terminate_proc(proc)
-            else:
-                remaining.append((name, proc))
-        self.procs = remaining
+        with self._restart_lock:
+            remaining: list[tuple[str, Any]] = []
+            for name, proc in self.procs:
+                if name == bot:
+                    _terminate_proc(proc)
+                else:
+                    remaining.append((name, proc))
+            self.procs = remaining
 
-        self.data_root.mkdir(parents=True, exist_ok=True)
-        self._start_and_wait(bot, port)
+            self.data_root.mkdir(parents=True, exist_ok=True)
+            self._start_and_wait(bot, port)
 
     def _wait_healthy(self, proc: Any, port: int) -> bool:
         url = health_url(port)

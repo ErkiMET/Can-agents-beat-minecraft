@@ -409,3 +409,23 @@ def test_default_generate_world_kills_server_that_never_reports_done(tmp_path, m
     with pytest.raises(RuntimeError, match="within 0.2 s"):
         _default_generate_world(tmp_path, timeout_s=0.2)
     assert killed.is_set()
+
+
+def test_spawn_protection_disabled_and_ops_only_from_env(tmp_path):
+    from mcteam.world import write_ops, write_server_properties, write_whitelist
+
+    props = write_server_properties(tmp_path, rcon_password="secret").read_text(encoding="utf-8")
+    assert "spawn-protection=0\n" in props
+
+    # Case-distinct operator spellings are both kept, while bot-name collisions (any case) are dropped.
+    wl_path = write_whitelist(tmp_path, bots=["Fireboy"], operators=["fireboy", "AdminOne", "adminone"])
+    wl = json.loads(wl_path.read_text(encoding="utf-8"))
+    assert [e["name"] for e in wl] == ["Fireboy", "AdminOne", "adminone"]
+
+    ops_path = write_ops(tmp_path, operators=["AdminOne", "adminone", "AdminOne"])
+    ops = json.loads(ops_path.read_text(encoding="utf-8"))
+    assert [(e["name"], e["level"]) for e in ops] == [("AdminOne", 4), ("adminone", 4)]
+
+    # Empty operators writes an empty ops.json (no hardcoded default operators).
+    empty_ops = json.loads(write_ops(tmp_path, operators=[]).read_text(encoding="utf-8"))
+    assert empty_ops == []

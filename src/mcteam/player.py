@@ -23,6 +23,7 @@ from mcp.client import streamable_http
 from mcteam.context import (
     TURN_RUN_CONFIG,
     DeathTracker,
+    _unwrap_status_dict,
     extract_status_snapshot,
     make_bounded_prompt_callback,
     run_bounded_turn,
@@ -38,6 +39,15 @@ DEFAULT_WAIT_TIMEOUT_MS = 30_000
 DEFAULT_MAX_WAIT_TIMEOUT_MS = 60_000
 MAX_MARKDOWN_CONTENT_CHARS = 1500
 COBBLESTONE_SWAP_NOTE = "this call mines stone, not cobblestone blocks: stone drops cobblestone and is safer to find"
+STANCE_AIRBORNE_HINT = (
+    "STANCE_AIRBORNE is harmless: it is safe to move and nothing bad happens if you do. "
+    "Use navigate to walk a few blocks to open ground, then repeat what you were doing."
+)
+DROP_WORN_HINT = (
+    "drop_item refuses any item name currently worn in armor or off-hand even when you carry spares. "
+    "To drop a shield, first equip another item (such as cobblestone or food) into off-hand; "
+    "for armor you are already wearing, drop iron_ingot or put spares in a chest instead."
+)
 MCP_HTTP_TIMEOUT_S = 180
 ORCHESTRATOR_RATIONALE = "orchestrator: per-turn observation"
 
@@ -59,7 +69,7 @@ def _unwrap_tool_payload(response: Any) -> Any:
     return data
 
 
-def _clamp_timeout_ms(raw: Any, default_ms: int, max_ms: int) -> int:
+def _clamp_timeout_ms(raw: Any, default_ms: int, max_ms: int, min_ms: int = 1) -> int:
     """Parse a model-supplied timeout safely, falling back to default_ms on invalid input."""
     if raw is None or isinstance(raw, bool):
         return default_ms
@@ -67,7 +77,12 @@ def _clamp_timeout_ms(raw: Any, default_ms: int, max_ms: int) -> int:
         parsed = int(raw)
     except (TypeError, ValueError):
         return default_ms
-    return min(max(1, parsed), max_ms)
+    return min(max(min_ms, parsed), max_ms)
+
+
+def _is_pending_response(response: Any) -> bool:
+    payload = _unwrap_tool_payload(response)
+    return isinstance(payload, dict) and payload.get("state") in ("accepted", "pending")
 
 
 def _accepts_response_format(tool: Any) -> bool:
@@ -356,12 +371,17 @@ class AsyncActionWrapper:
         max_wait_timeout_ms: int = DEFAULT_MAX_WAIT_TIMEOUT_MS,
         wait_action_default_ms: int = 30_000,
         wait_action_max_ms: int = 60_000,
+        # The model polls with 5-10 s waits, spends a model call per poll and then cancels the action as
+        # "taking too long"; a 30 s floor lets most actions finish within one wait.
+        wait_action_min_ms: int = 30_000,
     ) -> None:
         self.default_wait_timeout_ms = default_wait_timeout_ms
         self.max_wait_timeout_ms = max_wait_timeout_ms
         self.wait_action_default_ms = wait_action_default_ms
         self.wait_action_max_ms = wait_action_max_ms
+        self.wait_action_min_ms = min(wait_action_min_ms, wait_action_max_ms)
         self.pending_action_id: str | None = None
+        self._used_submission_ids: set[str] = set()
 
     def before_tool_callback(self, tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
         tool_name = getattr(tool, "name", None) or str(tool)
@@ -369,18 +389,26 @@ class AsyncActionWrapper:
             return None
         if tool_name not in NOTE_TOOLS and _accepts_response_format(tool):
             args["response_format"] = "json"
+        if tool_name == "build_structure" and "remove_wrong_blocks" not in args:
+            args["remove_wrong_blocks"] = True
         if tool_name == "wait_for_action":
             if not args.get("action_id") and self.pending_action_id:
                 args["action_id"] = self.pending_action_id
             args["timeout_ms"] = _clamp_timeout_ms(
-                args.get("timeout_ms"), self.wait_action_default_ms, self.wait_action_max_ms
+                args.get("timeout_ms"), self.wait_action_default_ms, self.wait_action_max_ms, self.wait_action_min_ms
             )
         elif tool_name == "cancel_foreground_action":
             if not args.get("action_id") and self.pending_action_id:
                 args["action_id"] = self.pending_action_id
         elif tool_name not in NON_FOREGROUND_TOOLS:
-            if not args.get("submission_id"):
-                args["submission_id"] = uuid.uuid4().hex[:12]
+            raw_sub = args.get("submission_id")
+            sub_id = str(raw_sub).strip() if isinstance(raw_sub, str) and raw_sub.strip() else ""
+            if not sub_id:
+                sub_id = uuid.uuid4().hex[:12]
+            elif sub_id in self._used_submission_ids:
+                sub_id = f"{sub_id}_{uuid.uuid4().hex[:6]}"
+            self._used_submission_ids.add(sub_id)
+            args["submission_id"] = sub_id
             args["wait_timeout_ms"] = _clamp_timeout_ms(
                 args.get("wait_timeout_ms"), self.default_wait_timeout_ms, self.max_wait_timeout_ms
             )
@@ -426,7 +454,10 @@ class AsyncActionWrapper:
             if ref_id:
                 self.pending_action_id = str(ref_id)
         elif state == "settled":
-            self.pending_action_id = None
+            tool_name = getattr(tool, "name", None) or str(tool)
+            # Cancelling a foreground action leaves its cancelled result awaiting retrieval.
+            if tool_name != "cancel_foreground_action":
+                self.pending_action_id = None
 
         return project_tool_response(tool_response)
 
@@ -494,6 +525,10 @@ def create_player_agent(
     rules: GameRules | None = None,
     carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
     dimension_fn: Callable[[], str | None] = lambda: None,
+    *,
+    wait_for_action: Callable[..., Any] | None = None,
+    sync_poll_cap_s: float = 60.0,
+    stop_event: asyncio.Event | None = None,
 ) -> LlmAgent:
     """Create an ADK LlmAgent for a player role with guards, async action wrapper, and call/result logging."""
     wrapper = async_wrapper or AsyncActionWrapper()
@@ -538,13 +573,90 @@ def create_player_agent(
             )
             return None
 
-        def _after_tool(tool: Any, args: Any, tool_context: Any, tool_response: Any) -> dict[str, Any] | None:
+        async def _after_tool(tool: Any, args: Any, tool_context: Any, tool_response: Any) -> dict[str, Any] | None:
             tool_name = getattr(tool, "name", None) or str(tool)
             key = _call_key(tool_name, tool_context)
             if key not in executed_calls:
                 return None
             executed_calls.discard(key)
+
+            auto_waited = False
+            # Sync action barrier: poll pending foreground actions in Python up to sync_poll_cap_s
+            # so the LLM receives settled outcomes instead of burning turns on wait_for_action / ACTION_BUSY.
+            if (
+                wait_for_action is not None
+                and sync_poll_cap_s > 0
+                and tool_name not in NON_FOREGROUND_TOOLS
+                and _is_pending_response(tool_response)
+            ):
+                payload = _unwrap_tool_payload(tool_response)
+                act_id = (payload.get("actionId") if isinstance(payload, dict) else None) or wrapper.pending_action_id
+                if act_id:
+                    wrapper.pending_action_id = str(act_id)
+                    deadline = time.monotonic() + sync_poll_cap_s
+                    while (
+                        _is_pending_response(tool_response)
+                        and time.monotonic() < deadline
+                        and (stop_event is None or not stop_event.is_set())
+                    ):
+                        rem_ms = max(1_000, min(30_000, int((deadline - time.monotonic()) * 1000)))
+                        try:
+                            tool_response = await _maybe_await(
+                                wait_for_action(
+                                    action_id=str(act_id),
+                                    timeout_ms=rem_ms,
+                                    response_format="json",
+                                    rationale=ORCHESTRATOR_RATIONALE,
+                                )
+                            )
+                            auto_waited = True
+                        except Exception as exc:  # noqa: BLE001
+                            run_logger.log(
+                                "recovery",
+                                player=role.bot,
+                                reason="sync_wait_failed",
+                                error=str(exc),
+                            )
+                            break
+
             override = wrapper.after_tool_callback(tool, args, tool_context, tool_response)
+
+            # Immediately drain the cancelled action's result so the next tool call in the same turn
+            # never fails with RESULT_NOT_RETRIEVED.
+            if (
+                wait_for_action is not None
+                and tool_name == "cancel_foreground_action"
+                and wrapper.pending_action_id
+            ):
+                cancel_id = wrapper.pending_action_id
+                try:
+                    drained = await _maybe_await(
+                        wait_for_action(
+                            action_id=cancel_id,
+                            timeout_ms=5_000,
+                            response_format="json",
+                            rationale=ORCHESTRATOR_RATIONALE,
+                        )
+                    )
+                    if not _is_pending_response(drained):
+                        wrapper.pending_action_id = None
+                    run_logger.log(
+                        "tool_result",
+                        player=role.bot,
+                        role=role.role,
+                        tool="wait_for_action",
+                        result=drained,
+                        error=extract_tool_error(drained),
+                        auto_drained=True,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    run_logger.log(
+                        "recovery",
+                        player=role.bot,
+                        reason="cancel_drain_failed",
+                        error=str(exc),
+                    )
+
             # Log full raw MCP result (or RESULT_NOT_RETRIEVED rewrite) in run.jsonl while returning
             # the compact projected dict to the LLM.
             logged_result = override if _is_result_not_retrieved_override(override) else tool_response
@@ -554,12 +666,27 @@ def create_player_agent(
                 "tool": tool_name,
                 "call_id": getattr(tool_context, "function_call_id", None),
                 "result": logged_result,
+                **({"auto_waited": True} if auto_waited else {}),
             }
             err = extract_tool_error(logged_result) or (extract_tool_error(override) if override is not None else None)
             if err is not None:
                 fields["error"] = err
             lines = [COBBLESTONE_SWAP_NOTE] if key in swapped_calls else []
             swapped_calls.discard(key)
+            if err == "STANCE_AIRBORNE":
+                lines.append(STANCE_AIRBORNE_HINT)
+            if (
+                tool_name == "drop_item"
+                and err in ("DROP_INCOMPLETE", "DROP_WORN")
+                and (err == "DROP_WORN" or "DROP_WORN" in str(tool_response))
+            ):
+                lines.append(DROP_WORN_HINT)
+            if _is_pending_response(logged_result) and wrapper.pending_action_id:
+                lines.append(
+                    f"Action {wrapper.pending_action_id} is still running; "
+                    f"call wait_for_action(action_id={wrapper.pending_action_id!r}) or cancel_foreground_action "
+                    "before starting another foreground action."
+                )
             if hints is not None and rules is not None and tool_name not in NOTE_TOOLS:
                 explained: list[str] = []
                 if extract_tool_error_code(tool_response) in CRAFT_ERROR_CODES:
@@ -575,7 +702,10 @@ def create_player_agent(
                 fields["rules_shown"] = lines
                 shown = override if override is not None else tool_response
                 override = {"rules": "; ".join(lines), **(shown if isinstance(shown, dict) else {"result": shown})}
+            if auto_waited and override is None and isinstance(tool_response, dict):
+                override = tool_response
             run_logger.log("tool_result", **fields)
+            guards.record_result(tool_name, err, pending=_is_pending_response(logged_result))
             return override
 
         def _log_tool_error(tool: Any, args: Any, tool_context: Any, error: Exception) -> dict[str, Any] | None:
@@ -592,6 +722,7 @@ def create_player_agent(
                     result={"ok": False, "error": str(error)},
                     error=str(error),
                 )
+                guards.record_result(tool_name, str(error))
                 return {"error": str(error)}
             return None
 
@@ -631,6 +762,90 @@ def build_turn_prompt(turn: int, status: Any, chat_lines: list[str]) -> str:
     return "\n".join(lines)
 
 
+_TAKEOVER_OWNERS = frozenset({"hostile_reflex", "hunger_reflex", "recover_footing"})
+# Low-value blocks/items that accumulate underground and trigger INVENTORY_FULL loops.
+_ALWAYS_JUNK = frozenset({
+    "cobbled_deepslate", "deepslate", "tuff", "andesite", "diorite", "granite",
+    "calcite", "smooth_basalt", "basalt", "blackstone", "dirt", "coarse_dirt",
+    "podzol", "rotten_flesh", "spider_eye", "redstone", "lapis_lazuli",
+    "raw_copper", "copper_ore", "deepslate_copper_ore", "poisonous_potato",
+    "wheat_seeds", "poppy", "dandelion", "kelp", "seagrass", "snowball",
+    "feather", "egg", "saddle",
+})
+_CAP_ONE_STACK = frozenset({"cobblestone", "netherrack", "sand", "sandstone"})
+
+
+def _select_junk_to_drop(raw_status: Any, *, free_slot_threshold: int = 2) -> list[dict[str, Any]]:
+    """When inventory has <= `free_slot_threshold` free slots, return whole-stack junk drops."""
+    sit = _unwrap_status_dict(raw_status)
+    if not isinstance(sit, dict):
+        return []
+    inv = sit.get("inventory")
+    if not isinstance(inv, dict):
+        return []
+    free_slots = inv.get("freeSlots")
+    if not isinstance(free_slots, int) or free_slots > free_slot_threshold:
+        return []
+    stacks = inv.get("stacks")
+    if not isinstance(stacks, list):
+        return []
+    totals: dict[str, int] = {}
+    for stack in stacks:
+        if not isinstance(stack, dict):
+            continue
+        raw_name = stack.get("name")
+        cnt = stack.get("count")
+        if isinstance(raw_name, str) and isinstance(cnt, int) and cnt > 0:
+            name = raw_name.strip().lower().removeprefix("minecraft:")
+            totals[name] = totals.get(name, 0) + cnt
+    drops: list[tuple[int, str]] = []
+    for name, total in totals.items():
+        if name in _ALWAYS_JUNK and total > 0:
+            drops.append((total, name))
+        elif name in _CAP_ONE_STACK and total > 64:
+            drops.append((total - 64, name))
+    drops.sort(reverse=True)
+    return [{"item_name": name, "count": cnt} for cnt, name in drops[:4]]
+
+
+def _extract_awaiting_result(raw_status: Any) -> tuple[str, str] | None:
+    """Return (action_id, action_name) when mine-ai-mcp holds an unretrieved foreground result."""
+    if not isinstance(raw_status, dict):
+        return None
+    sc = raw_status.get("structuredContent")
+    fg = sc.get("foreground") if isinstance(sc, dict) else raw_status.get("foreground")
+    if not isinstance(fg, dict):
+        return None
+    awaiting = fg.get("awaitingResult")
+    if not isinstance(awaiting, dict):
+        return None
+    action_id = awaiting.get("actionId")
+    if not action_id:
+        return None
+    return str(action_id), str(awaiting.get("action") or "previous_action")
+
+
+def _extract_takeover_owner(raw_status: Any) -> str | None:
+    """Return the reflex owner name when mine-ai-mcp's survival reflex holds body ownership."""
+    sit = _unwrap_status_dict(raw_status)
+    if not isinstance(sit, dict):
+        return None
+    activity = sit.get("activity")
+    if isinstance(activity, dict) and activity.get("owner") == "takeover":
+        active = activity.get("activeAction")
+        if isinstance(active, dict) and active.get("action"):
+            return str(active["action"])
+        return "takeover"
+    survival = sit.get("survival")
+    if isinstance(survival, dict):
+        owner = survival.get("owner")
+        if isinstance(owner, dict):
+            current = owner.get("current")
+            if isinstance(current, str) and current in _TAKEOVER_OWNERS:
+                return current
+    return None
+
+
 class PlayerLoop:
     """Per-player turn loop: observe events/status -> filter -> update cache -> run ADK turn."""
 
@@ -652,6 +867,10 @@ class PlayerLoop:
         death_tracker: DeathTracker | None = None,
         on_status: Callable[[str, Any], None] | None = None,
         *,
+        wait_for_action: Callable[..., Any] | None = None,
+        drop_item: Callable[..., Any] | None = None,
+        takeover_poll_s: float = 2.0,
+        takeover_wait_cap_s: float = 30.0,
         notes_fn: Callable[[], Any] | None = None,
         bind_bounded_prompt: bool = False,
         max_turns: int = 8,
@@ -675,7 +894,12 @@ class PlayerLoop:
         self.on_status = on_status
         self.latest_chat: list[str] = []
         self.latest_status: Any = None
+        self._last_raw_status: Any = None
         self.latest_status_snapshot: dict[str, Any] = extract_status_snapshot(None)
+        self.wait_for_action = wait_for_action
+        self.drop_item = drop_item
+        self.takeover_poll_s = takeover_poll_s
+        self.takeover_wait_cap_s = takeover_wait_cap_s
         if (notes_fn is not None or bind_bounded_prompt) and self.agent.before_model_callback is None:
             self.agent.before_model_callback = self.make_prompt_callback(
                 notes_fn=notes_fn,
@@ -725,6 +949,7 @@ class PlayerLoop:
     async def _refresh_status(self) -> Any:
         """Fetch this bot's status and update the loop, the shared cache and the ladder feed."""
         raw_status = await _maybe_await(self.view_status(response_format="json", rationale=ORCHESTRATOR_RATIONALE))
+        self._last_raw_status = raw_status
         status = _unwrap_tool_payload(raw_status)
         self.latest_status = status
         self.latest_status_snapshot = extract_status_snapshot(status)
@@ -767,12 +992,111 @@ class PlayerLoop:
                     self.death_tracker.record_from_event(ev)
 
             status = await self._refresh_status()
+
+            takeover_owner = _extract_takeover_owner(self._last_raw_status)
+            if takeover_owner is not None:
+                deadline = time.monotonic() + self.takeover_wait_cap_s
+                while takeover_owner is not None and not self.stop_event.is_set() and time.monotonic() < deadline:
+                    wait_s = min(self.takeover_poll_s, max(0.0, deadline - time.monotonic()))
+                    if wait_s <= 0:
+                        break
+                    try:
+                        await asyncio.wait_for(self.stop_event.wait(), timeout=wait_s)
+                    except TimeoutError:
+                        pass
+                    if self.stop_event.is_set():
+                        return False
+                    status = await self._refresh_status()
+                    takeover_owner = _extract_takeover_owner(self._last_raw_status)
+                if takeover_owner is not None:
+                    if self.logger is not None:
+                        self.logger.log(
+                            "recovery",
+                            player=self.role.bot,
+                            reason="takeover_stall",
+                            owner=takeover_owner,
+                        )
+                    return False
+
+            drained_prefix = ""
+            if self.wait_for_action is not None:
+                awaiting = _extract_awaiting_result(self._last_raw_status)
+                if awaiting is not None:
+                    action_id, action_name = awaiting
+                    drained = await _maybe_await(
+                        self.wait_for_action(
+                            action_id=action_id,
+                            timeout_ms=5_000,
+                            response_format="json",
+                            rationale=ORCHESTRATOR_RATIONALE,
+                        )
+                    )
+                    projected = project_tool_response(drained)
+                    summary_dict = projected if isinstance(projected, dict) else (drained if isinstance(drained, dict) else {})
+                    err = extract_tool_error(drained)
+                    summary = err or summary_dict.get("status") or summary_dict.get("state") or "settled"
+                    drained_prefix = f"Previous {action_name} finished ({summary}). "
+                    if self.logger is not None:
+                        self.logger.log(
+                            "tool_result",
+                            player=self.role.bot,
+                            role=self.role.role,
+                            tool="wait_for_action",
+                            result=drained,
+                            error=err,
+                            auto_drained=True,
+                        )
+                    status = await self._refresh_status()
+
+            if self.drop_item is not None and _extract_awaiting_result(self._last_raw_status) is None:
+                junk = _select_junk_to_drop(self._last_raw_status)
+                if junk:
+                    try:
+                        drop_res = await _maybe_await(self.drop_item(junk, rationale=ORCHESTRATOR_RATIONALE))
+                        if self.wait_for_action is not None and _is_pending_response(drop_res):
+                            dp = _unwrap_tool_payload(drop_res)
+                            drop_id = dp.get("actionId") if isinstance(dp, dict) else None
+                            if drop_id:
+                                drop_res = await _maybe_await(
+                                    self.wait_for_action(
+                                        action_id=str(drop_id),
+                                        timeout_ms=10_000,
+                                        response_format="json",
+                                        rationale=ORCHESTRATOR_RATIONALE,
+                                    )
+                                )
+                        drop_err = extract_tool_error(drop_res)
+                        if self.logger is not None:
+                            if drop_err is not None:
+                                self.logger.log(
+                                    "recovery",
+                                    player=self.role.bot,
+                                    reason="inventory_cleanup_failed",
+                                    error=drop_err,
+                                )
+                            else:
+                                self.logger.log(
+                                    "recovery",
+                                    player=self.role.bot,
+                                    reason="inventory_full_cleanup",
+                                    dropped=junk,
+                                )
+                        status = await self._refresh_status()
+                    except Exception as exc:  # noqa: BLE001
+                        if self.logger is not None:
+                            self.logger.log(
+                                "recovery",
+                                player=self.role.bot,
+                                reason="inventory_cleanup_failed",
+                                error=str(exc),
+                            )
+
             self._status_is_fresh = True
 
             if self.agent.before_model_callback is not None:
-                prompt = f"Turn {turn}. Choose your next step and state your intent in the tool's rationale."
+                prompt = f"{drained_prefix}Turn {turn}. Choose your next step and state your intent in the tool's rationale."
             else:
-                prompt = build_turn_prompt(turn, status, chat_lines)
+                prompt = f"{drained_prefix}{build_turn_prompt(turn, status, chat_lines)}"
             session_id = await self._ensure_session()
             msg = types.Content(role="user", parts=[types.Part(text=prompt)])
             return await run_bounded_turn(

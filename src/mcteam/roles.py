@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,9 +17,8 @@ COMMON = frozenset({
 END_GAME = frozenset({"destroy_end_crystal", "shoot_dragon", "attack_dragon_perch", "prepare_dragon_perch"})
 PORTAL_ENTRY = frozenset({"enter_nether_portal", "enter_end_portal"})
 SPECIAL = {
-    "Gatherer": frozenset(),
-    "Miner-Smith": frozenset({"use_bucket"}),
     "Portal-Nether": frozenset({"use_bucket", "build_structure", "activate_portal"}),
+    "Miner-Smith": frozenset({"use_bucket"}),
     "Pearls-Navigator": frozenset({"barter", "locate_stronghold"}),
 }
 POOL = COMMON | END_GAME | frozenset().union(*SPECIAL.values())
@@ -37,32 +36,40 @@ TIPS = (
     "Get food early, before mining or exploring, and carry some. Health only comes back when food is 18 or more, "
     "so eat before your health drops. Any type of log or planks works in recipes, even if an error names one, such "
     "as pale_oak_log. Craft one item per craft_item call. If a teammate asks in chat for help or an item, "
-    "reply in chat and help if you can."
+    "reply in chat and help if you can. Never build shelters, walls or boxes, and never wait out the night: your bot "
+    "defends itself. If you or a teammate is in danger, walk away from the mobs and keep working on the ladder. "
+    "You keep your inventory after death, so never run back to your death spot—continue your task from where you respawn."
 )
 BASE_INSTRUCTIONS = {
-    "Gatherer": "You gather food, wood, wool for beds and other supplies, food first, and share them with the team.",
-    "Miner-Smith": (
-        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. "
-        "Craft shields for the team: hostile mobs in the Nether and the End are much safer with one. "
-        "Hand each shield to a teammate without one before you craft the next. "
-        "Obsidian needs a diamond pickaxe: once you have an iron pickaxe, mine 3 diamonds (most common near Y level -58), "
-        "craft a diamond pickaxe and give it to the Portal-Nether player if they have none."
-    ),
     "Portal-Nether": (
-        "You make flint and steel (smelt your own iron ingot with smelt_item), build and light the nether portal, "
-        "find the nether fortress and collect blaze rods. "
+        "You gather food, wood, wool for beds and other supplies, food first, and share them with the team. "
+        "Before mining deep underground, craft flint_and_steel (mine gravel on the surface for flint and smelt an iron ingot) "
+        "and a water_bucket while you are still on the surface. "
         "Obsidian can only be mined with a diamond pickaxe, never with an iron one. Use an iron pickaxe to mine "
         "3 diamonds (most common near Y level -58) and craft a diamond pickaxe, unless a teammate gives you one. Then carry "
-        "a water bucket and a stack of cobblestone, get 10 obsidian with collect_block, build the frame with "
-        "build_structure and light it with activate_portal. If you have no shield, pass allow_without_shield to fight blazes."
+        "your water bucket, flint_and_steel, and a stack of cobblestone, get 10 obsidian with collect_block, return to the surface "
+        "(around Y level 63+) to build the portal frame with build_structure and light it with activate_portal, and share those "
+        "surface Overworld (x, y, z) coordinates in chat and team_note_save so teammates and respawned players can walk straight in. "
+        "If you have no shield, pass allow_without_shield to fight blazes."
+    ),
+    "Miner-Smith": (
+        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. "
+        "Craft shields and iron armor for the team: hostile mobs in the Nether and the End are much safer with them. "
+        "Hand each shield or armor piece to a teammate with drop_item BEFORE equipping your own, because drop_item refuses any item "
+        "name you are already wearing (to drop a worn shield, equip another item into off-hand first; if you already wear iron armor, "
+        "drop iron_ingot so teammates can craft theirs). "
+        "Obsidian needs a diamond pickaxe: once you have an iron pickaxe, mine 3 diamonds (most common near Y level -58), "
+        "craft a diamond pickaxe and give it to the Portal-Nether player if they have none. "
+        "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your gear and navigate there to group up for the Nether."
     ),
     "Pearls-Navigator": (
         "You collect ender pearls by hunting endermen, which appear in the Overworld mostly at night. "
         "Hunt one whenever you see it, by day or night: you need no bow or shield first. Barter for pearls only "
-        "once the team has a nether portal. You craft eyes of ender and locate the stronghold. If you have no shield, pass allow_without_shield to fight endermen."
+        "once the team has a nether portal. You craft eyes of ender and locate the stronghold. If you have no shield, pass allow_without_shield to fight endermen. "
+        "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your pearls and gear and navigate there to group up for the Nether."
     ),
 }
-BOTS = {"Gatherer": "Gunther", "Miner-Smith": "WillSmith", "Portal-Nether": "Fireboy", "Pearls-Navigator": "Vihreakuula"}
+BOTS = {"Portal-Nether": "Fireboy", "Miner-Smith": "WillSmith", "Pearls-Navigator": "Vihreakuula"}
 FIRST_PORT = 25575
 SPECIAL_POWER_NAMES = {"server", "rcon", "admin", "administrator", "notch", "herobrine", "console", "op", "owner", "moderator", "god"}
 HARNESS = Path("memory/harness.json")
@@ -88,10 +95,12 @@ def check_bot_names(bots: list[str]) -> None:
         raise ValueError(f"bot names {bots}: must all be different")
 
 
-def team_list(role_tools: Mapping[str, Iterable[str]] | None = None) -> str:
-    """Format the team roster line with each role's active specialized tools."""
+def team_list(role_tools: Mapping[str, Iterable[str]] | None = None, active: Iterable[str] | None = None) -> str:
+    """Format the team roster line with each active role's specialized tools (all roles when `active` is None)."""
     entries: list[str] = []
     for role, bot in BOTS.items():
+        if active is not None and role not in active:
+            continue
         if role_tools is not None and role in role_tools:
             special = sorted(set(role_tools[role]) - COMMON - END_GAME)
         else:
@@ -103,8 +112,15 @@ def team_list(role_tools: Mapping[str, Iterable[str]] | None = None) -> str:
     return "Team (bot = role): " + ", ".join(entries)
 
 
-def load_roles(path: Path = HARNESS) -> list[Role]:
-    """Apply the harness to the base roles; refuse tools outside the pool or a role missing the shared tools."""
+def load_roles(path: Path = HARNESS, only: Sequence[str] | None = None) -> list[Role]:
+    """Apply the harness to the base roles; refuse tools outside the pool or a role missing the shared tools.
+
+    `only` limits the run to those role names (each keeps its fixed port); unknown or duplicate names raise ValueError.
+    """
+    if only is not None:
+        unknown = sorted(set(only) - set(BOTS))
+        if unknown or len(set(only)) != len(only) or not only:
+            raise ValueError(f"--players {list(only)}: unknown, duplicate or empty; valid roles: {', '.join(BOTS)}")
     harness = json.loads(path.read_text())
     if set(harness) != set(BOTS):
         raise ValueError(f"harness roles {sorted(harness)} must be exactly {sorted(BOTS)}")
@@ -121,9 +137,11 @@ def load_roles(path: Path = HARNESS) -> list[Role]:
             raise ValueError(f"{role}: every role must keep {', '.join(lost)}")
         tools_by_role[role] = frozenset(tools)
 
-    roster = team_list(tools_by_role)
+    roster = team_list(tools_by_role, only)
     roles = []
     for i, (role, bot) in enumerate(BOTS.items()):
+        if only is not None and role not in only:
+            continue
         edit = harness[role]
         text = "\n\n".join(
             t

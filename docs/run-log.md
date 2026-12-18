@@ -7,13 +7,16 @@ Every run writes `runs/<timestamp>/run.jsonl` (dry runs: `<timestamp>-dry-run`).
 
 Secrets (API key, RCON password, Bearer tokens, `Authorization` headers, credential-like keys) are redacted to `[REDACTED]` before writing. The schema is stable: fields are added, never renamed. A record may omit a field that does not apply. Source: `src/mcteam/log.py` (the type list), spec `openspec/changes/build-minecraft-agent-team/specs/run-logging/spec.md`, design decision 10.
 
-`player` is a bot name (`Gunther`, `WillSmith`, `Fireboy`, `Vihreakuula`) and `role` its role (`Gatherer`, `Miner-Smith`, `Portal-Nether`, `Pearls-Navigator`).
+`player` is a bot name (`Fireboy`, `WillSmith`, `Vihreakuula`) and `role` its role (`Portal-Nether`, `Miner-Smith`, `Pearls-Navigator`).
 
 ### `run_start`
 First record. `model`, `temperature`, `minutes`, `sim_enabled`, `baseline`, `dry_run`, `mine_ai_mcp_commit`, `game_rules` (recipes read from the server jar; 0 means the rule lookup is empty and the run has no rule lines), `roles` (per role: `bot`, `port`, `tools`), `harness` (the harness the run started with), `sim` (SIM snapshot, null when SIM is off).
 
 ### `intent`
-The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`action` or `info`), `rationale`, `call_id`.
+The one-line intent before each tool call. `player`, `role`, `tool`, `kind` (`action` or `info`), `rationale`, `call_id`. `rationale_truncated: true` when an over-long rationale was cut to 200 characters.
+
+### `stuck`
+The failure-streak guard acted on a player. `player`, `role`, `action` (`nudge`: one action refused with a warning; `block`: tools blocked for 5 turns), `blocked` (tool names, empty for a nudge), `failures` (consecutive real failures), `last_error`.
 
 ### `tool_call`
 `player`, `role`, `tool`, `args`, `call_id`. Links to its `intent` by `call_id`. `requested_block` is present when code swapped the block: the player asked for it, and `args` holds what ran (`stone` for `cobblestone`, design decision 17).

@@ -59,6 +59,9 @@ def write_server_properties(
         "online-mode": "false",
         "white-list": "true",
         "enforce-whitelist": "true",
+        # Vanilla enables spawn protection once ops.json has an operator; the bots are not ops and spawn
+        # inside it, so with the default of 16 every block they place near spawn silently stays air.
+        "spawn-protection": "0",
         "enable-rcon": "true",
         "rcon.password": rcon_password,
         "rcon.port": str(rcon_port),
@@ -73,16 +76,32 @@ def write_whitelist(
     bots: Iterable[str],
     operators: Iterable[str] = (),
 ) -> Path:
-    """Write `whitelist.json` with offline-mode UUIDs for bots and operator accounts."""
+    """Write `whitelist.json` with offline-mode UUIDs for bots and operator accounts.
+
+    An operator spelled like a bot (ignoring case) is dropped; operators that differ only in case from each
+    other are all kept, because each spelling has its own offline UUID.
+    """
+    server_dir.mkdir(parents=True, exist_ok=True)
+    bot_names = [name for name in bots if name]
+    bot_keys = {name.lower() for name in bot_names}
+    names = list(dict.fromkeys(bot_names))
+    names += [op for op in dict.fromkeys(operators) if op and op.lower() not in bot_keys]
+    entries = [{"uuid": offline_uuid(name), "name": name} for name in names]
+    path = server_dir / "whitelist.json"
+    path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def write_ops(server_dir: Path, operators: Iterable[str]) -> Path:
+    """Write `ops.json` giving each operator level 4, so they can use every command."""
     server_dir.mkdir(parents=True, exist_ok=True)
     seen: set[str] = set()
     entries = []
-    for name in (*bots, *operators):
-        key = name.lower()
-        if name and key not in seen:
-            seen.add(key)
-            entries.append({"uuid": offline_uuid(name), "name": name})
-    path = server_dir / "whitelist.json"
+    for name in operators:
+        if name and name not in seen:
+            seen.add(name)
+            entries.append({"uuid": offline_uuid(name), "name": name, "level": 4, "bypassesPlayerLimit": False})
+    path = server_dir / "ops.json"
     path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -239,6 +258,7 @@ def prepare_world(
     write_server_properties(server_dir, rcon_password=rcon_password, rcon_port=rcon_port)
     operators = [op.strip() for op in env.get("OPERATORS", "").split(",") if op.strip()]
     write_whitelist(server_dir, BOTS.values(), operators)
+    write_ops(server_dir, operators)
 
     if not archive_path.exists():
         world_dir = server_dir / "world"

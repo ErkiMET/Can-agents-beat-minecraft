@@ -2,16 +2,16 @@
 
 ## Purpose
 
-Defines the four role-bound player agents that play the game through mine-ai-mcp tools, coordinate through public chat and pursue the goal of defeating the Ender Dragon.
+Defines the three role-bound player agents that play the game through mine-ai-mcp tools, coordinate through public chat and pursue the goal of defeating the Ender Dragon.
 
 ## ADDED Requirements
 
-### Requirement: Four players with fixed roles
-The system SHALL run four player agents bound to fixed roles — Gatherer (`Gunther`), Miner-Smith (`WillSmith`), Portal-Nether (`Fireboy`) and Pearls-Navigator (`Vihreakuula`). Each role's instructions SHALL state its 13-step ladder duties, the shared Ender Dragon goal, and every teammate's name and role. Bot names SHALL be unique, 3–16 chars of `[A-Za-z0-9_]`, and SHALL NOT be `Server`, `Rcon`, a special-power name, or a Minecraft entity, block or item name.
+### Requirement: Three players with fixed roles
+The system SHALL run three player agents bound to fixed roles — Portal-Nether (`Fireboy`, also gathering food, wood, wool and supplies), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`). Each role's instructions SHALL state its 13-step ladder duties, the shared Ender Dragon goal, and every teammate's name and role. Bot names SHALL be unique, 3–16 chars of `[A-Za-z0-9_]`, and SHALL NOT be `Server`, `Rcon`, a special-power name, or a Minecraft entity, block or item name.
 
 #### Scenario: Roles are assigned at start
 - **WHEN** a run starts
-- **THEN** each of the four players receives exactly one distinct role, and the run log records which bot holds which role
+- **THEN** each of the active players receives exactly one distinct role, and the run log records which bot holds which role
 
 #### Scenario: Invalid bot name
 - **WHEN** a role definition uses a bot name that breaks the name rules
@@ -29,8 +29,8 @@ Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (ob
 - **THEN** the run refuses to start and reports the tool that is outside the allowed pool
 
 #### Scenario: Out-of-role tool is refused
-- **GIVEN** the Gatherer's tool list does not include `build_structure`
-- **WHEN** the Gatherer's model calls `build_structure`
+- **GIVEN** the Miner-Smith's tool list does not include `build_structure`
+- **WHEN** the Miner-Smith's model calls `build_structure`
 - **THEN** the call is refused with an error naming the allowed tools, and nothing happens in the game
 
 #### Scenario: Every role smelts its own iron
@@ -42,7 +42,7 @@ Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (ob
 - **THEN** every player has the End portal entry tool and the end-game tools, regardless of its role
 
 ### Requirement: Intent before every action
-Every tool call a player makes SHALL carry a one-line intent in mine-ai-mcp's required `rationale` argument, saying why the action advances the current goal. A call whose rationale is empty or longer than 200 characters SHALL be refused in code before it reaches the game, and the player told to state its intent in the rationale. Line breaks in a rationale are joined into one line.
+Every tool call a player makes SHALL carry a one-line intent in mine-ai-mcp's required `rationale` argument. An empty rationale SHALL be refused before it reaches the game. A rationale over 200 characters SHALL be cut at a word boundary ending with `...`, with `rationale_truncated: true` logged. Line breaks are joined into one line.
 
 #### Scenario: Action with intent
 - **WHEN** a player calls `collect_block` with the rationale "Mining iron at the cave north of base so the Smith can make a bucket"
@@ -54,7 +54,7 @@ Every tool call a player makes SHALL carry a one-line intent in mine-ai-mcp's re
 
 #### Scenario: Rationale too long
 - **WHEN** a player's rationale is longer than 200 characters
-- **THEN** the call is refused with a request for a shorter rationale, and the rationale is never truncated
+- **THEN** the rationale is cut at a word boundary to at most 200 characters ending with `...`, the call proceeds, and the `intent` record marks `rationale_truncated: true`
 
 #### Scenario: Intents stay out of game chat
 - **WHEN** a player states an intent
@@ -128,7 +128,7 @@ Every player's prompt SHALL show a team board written by code: the base position
 - **THEN** the board does not show the step as reached
 
 #### Scenario: Chest is placed
-- **WHEN** the Gatherer's chest placement near the base succeeds
+- **WHEN** a player's chest placement near the base succeeds
 - **THEN** every player's board shows the chest's position
 
 ### Requirement: Work is split from iron onwards
@@ -222,7 +222,7 @@ A request to collect a stone-type block SHALL be refused in code when the player
 
 ### Requirement: Players only hear their team
 Before a player's model sees chat or whisper events, the system SHALL remove:
-- every public chat message whose sender is not one of the four player bots
+- every public chat message whose sender is not one of the player bots
 - every whisper whose sender is not the admin's sender (`Rcon` for RCON whispers)
 - every event the player's own bot sent
 
@@ -260,7 +260,7 @@ A player SHALL follow each submitted game action until it settles. While it is p
 Players SHALL be able to save and read shared notes during a run, such as chest locations, dangers and tool quirks. Notes SHALL NOT carry over into the next run.
 
 #### Scenario: Note visible to teammate
-- **WHEN** the Gatherer saves a note about the base chest location
+- **WHEN** the Portal-Nether player saves a note about the base chest location
 - **THEN** another player reading notes during the same run sees it
 
 #### Scenario: Notes reset between runs

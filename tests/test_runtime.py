@@ -273,7 +273,7 @@ def test_host_manager_starts_hosts_polls_health_and_stops(tmp_path):
     )
     mgr.start()
 
-    assert len(cmds) == 4
+    assert len(cmds) == 3
     assert cmds[0] == [
         "bun",
         str(mcp_dir / "src" / "server" / "host.ts"),
@@ -284,12 +284,12 @@ def test_host_manager_starts_hosts_polls_health_and_stops(tmp_path):
         "--data-root",
         str(data_root),
         "--username",
-        "Gunther",
+        "Fireboy",
     ]
-    assert cmds[3][-2:] == ["--username", "Vihreakuula"]
+    assert cmds[2][-2:] == ["--username", "Vihreakuula"]
     assert all("--bot-data-persistence" not in cmd for cmd in cmds)
     assert "http://127.0.0.1:25575/health" in health_calls
-    assert "http://127.0.0.1:25578/health" in health_calls
+    assert "http://127.0.0.1:25577/health" in health_calls
 
     mgr.stop()
     assert all(p.terminated for p in procs)

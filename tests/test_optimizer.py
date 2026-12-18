@@ -17,7 +17,7 @@ EDIT = {
     "problem_name": "players die while idle",
     "rationale": "idle players get killed",
     "predicted": ["deaths.total <= 1"],
-    "what": {"Gatherer": {"instructions": "Keep moving between actions.", "add_tools": [], "remove_tools": []}},
+    "what": {"Portal-Nether": {"instructions": "Keep moving between actions.", "add_tools": [], "remove_tools": []}},
 }
 
 
@@ -54,7 +54,7 @@ def test_accepted_edit_updates_harness_and_sim(tmp_path):
     sim, harness = _setup(tmp_path)
     rec = _round(sim, harness, _ask(json.dumps(EDIT)), _ask('{"accepted": true, "reason": "ok"}'))
     assert rec["status"] == "accepted"
-    assert json.loads(harness.read_text())["Gatherer"]["instructions"] == "Keep moving between actions."
+    assert json.loads(harness.read_text())["Portal-Nether"]["instructions"] == "Keep moving between actions."
     saved = json.loads((tmp_path / "sim.json").read_text())
     assert saved["problems"][0]["attempts"][0]["accepted"] is True
     assert not harness.with_suffix(".json.tmp").exists()
@@ -72,7 +72,7 @@ def test_rejected_edit_leaves_harness_and_sim_unchanged(tmp_path):
 
 def test_invalid_edit_is_not_shown_to_selector(tmp_path):
     sim, harness = _setup(tmp_path)
-    bad = {**EDIT, "what": {"Gatherer": {"add_tools": ["raw_action"]}}}
+    bad = {**EDIT, "what": {"Portal-Nether": {"add_tools": ["raw_action"]}}}
     called = []
 
     async def select(prompt: str) -> str:
@@ -114,7 +114,7 @@ def test_selector_prompt_has_full_sim_and_proposer_prompt_has_no_locations(tmp_p
         return json.dumps(EDIT)
 
     _round(sim, harness, propose, _ask('{"accepted": false}'))
-    assert '"problems"' in seen[0] and '"Gatherer"' in seen[0]
+    assert '"problems"' in seen[0] and '"Portal-Nether"' in seen[0]
 
 
 def test_next_run_players_get_accepted_edit_but_no_sim_history(tmp_path):
@@ -122,9 +122,9 @@ def test_next_run_players_get_accepted_edit_but_no_sim_history(tmp_path):
 
     sim, harness = _setup(tmp_path)
     _round(sim, harness, _ask(json.dumps(EDIT)), _ask('{"accepted": true}'))
-    gatherer = next(r for r in load_roles(harness) if r.role == "Gatherer")
-    assert "Keep moving between actions." in gatherer.instructions
-    assert "players die while idle" not in gatherer.instructions
+    portal = next(r for r in load_roles(harness) if r.role == "Portal-Nether")
+    assert "Keep moving between actions." in portal.instructions
+    assert "players die while idle" not in portal.instructions
 
 
 def test_proposer_instructions_guide_rate_and_time_budget_metrics():

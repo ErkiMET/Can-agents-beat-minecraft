@@ -13,7 +13,7 @@ def test_record_types_match_design_decision_10():
     expected = {
         "run_start", "intent", "tool_call", "tool_result", "refusal",
         "chat", "whisper", "game_event", "ladder", "position", "explored",
-        "llm_call", "drift", "recovery", "sim", "summary",
+        "llm_call", "drift", "recovery", "sim", "summary", "stuck",
     }
     assert RECORD_TYPES == expected
 

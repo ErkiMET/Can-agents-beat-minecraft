@@ -21,7 +21,7 @@ from mcteam.server_log import ServerLogWatcher
 from mcteam.supervisor import BotSupervisor
 from mcteam.world import SEED, reset_world
 
-KICKED = BOTS["Gatherer"]
+KICKED = BOTS["Portal-Nether"]
 
 
 async def check(srv: ServerManager, hosts: HostManager, log_path: Path, run_dir: Path) -> None:

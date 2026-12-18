@@ -295,7 +295,7 @@ def test_live_sequence_checks_map_leak_and_tears_down_in_reverse_order(
 
 
 def test_map_leak_in_harness_refuses_startup_and_still_tears_down(tmp_path: Path) -> None:
-    _copy_harness(tmp_path, mutate={"Gatherer": {"instructions": "Open http://127.0.0.1:8080/map for coordinates"}})
+    _copy_harness(tmp_path, mutate={"Portal-Nether": {"instructions": "Open http://127.0.0.1:8080/map for coordinates"}})
     events: list[str] = []
 
     class FakeServer:
@@ -372,7 +372,22 @@ def test_cli_run_dry_run_and_watch_subcommands(tmp_path: Path, monkeypatch: pyte
     assert rc_watch == 0
     watch_out = capsys.readouterr().out
     assert "SUMMARY" in watch_out
-    assert "Gunther (Gatherer)" in watch_out
+    assert "Fireboy (Portal-Nether)" in watch_out
+
+
+def test_cli_sim_defaults_off_and_players_limits_roles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _copy_harness(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    rc = cli_main(["run", "--dry-run", "--minutes", "0.01", "--players", "Miner-Smith,Pearls-Navigator"])
+    assert rc == 0
+    logs = list((tmp_path / "runs").glob("*/run.jsonl"))
+    assert len(logs) == 1
+    records = _read_records(logs[0])
+    run_start = next(r for r in records if r["type"] == "run_start")
+    assert run_start["sim_enabled"] is False
+    assert set(run_start["roles"]) == {"Miner-Smith", "Pearls-Navigator"}
+    assert [r for r in records if r["type"] == "sim"] == []
 
 
 def test_player_prompt_receives_filtered_chat_and_whispers(tmp_path: Path) -> None:
@@ -395,7 +410,7 @@ def test_player_prompt_receives_filtered_chat_and_whispers(tmp_path: Path) -> No
                     if getattr(p, "text", None)
                 ]
                 seen_prompts.setdefault(self._agent_name, []).append("\n".join(parts))
-                if self._agent_name == "Gunther":
+                if self._agent_name == "Fireboy":
                     interrupt_event.set()
                 async for resp in super().generate_content_async(llm_request, stream=stream):
                     yield resp
@@ -413,9 +428,9 @@ def test_player_prompt_receives_filtered_chat_and_whispers(tmp_path: Path) -> No
 
     asyncio.run(_run())
 
-    gunther_prompts = "\n".join(seen_prompts.get("Gunther", []))
-    assert "Stay focused on Gatherer" in gunther_prompts
-    assert "SpectatorHuman" not in gunther_prompts
+    fireboy_prompts = "\n".join(seen_prompts.get("Fireboy", []))
+    assert "Stay focused on Portal-Nether" in fireboy_prompts
+    assert "SpectatorHuman" not in fireboy_prompts
 
 
 def test_invalid_minutes_and_preflight_failure_create_no_run_dir(tmp_path: Path) -> None:
@@ -630,7 +645,7 @@ def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
                     responses = [
                         FakeLlm.text_response("Sorry, api_key=supersecret123 cannot parse right now"),
                         FakeLlm.text_response(
-                            'Sure! Here are the labels: {"labels": [{"player": "Gunther", "label": "in_role", "team_request": false}]}'
+                            'Sure! Here are the labels: {"labels": [{"player": "Fireboy", "label": "in_role", "team_request": false}]}'
                         ),
                     ]
                 else:
@@ -682,7 +697,7 @@ def test_admin_receives_compact_status_and_logs_dropped_batch_recovery(
     assert "supersecret123" not in dropped[0]["preview"]
     assert "[REDACTED]" in dropped[0]["preview"]
     # Second review with prose-wrapped JSON parsed cleanly and recorded drift.
-    drifts = [r for r in records if r["type"] == "drift" and r.get("player") == "Gunther"]
+    drifts = [r for r in records if r["type"] == "drift" and r.get("player") == "Fireboy"]
     assert drifts
 
 
@@ -717,3 +732,76 @@ def test_live_llm_sends_one_request_per_attempt() -> None:
         server.shutdown()
         server.server_close()
     assert len(requests) == 1
+
+
+def test_nether_milestone_records_overworld_and_nether_coords(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcteam import launcher as launcher_mod
+    from mcteam.session import FakeBotSession
+
+    _copy_harness(tmp_path)
+    seen_prompts: list[str] = []
+
+    class DimensionHopSession(FakeBotSession):
+        def __init__(self, role: Any, state: Any = None) -> None:
+            super().__init__(role, state=state)
+            self._calls = 0
+
+        async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
+            self._calls += 1
+            if self.role.bot == "Fireboy" and self._calls >= 2:
+                return {
+                    "result": {
+                        "situation": {
+                            "dimension": "the_nether",
+                            "position": {"x": -6, "y": 36, "z": 26},
+                            "vitals": {"health": 20, "food": 20},
+                            "inventory": {"stacks": []},
+                        }
+                    }
+                }
+            return {
+                "result": {
+                    "situation": {
+                        "dimension": "overworld",
+                        "position": {"x": 10, "y": 64, "z": 20},
+                        "vitals": {"health": 20, "food": 20},
+                        "inventory": {"stacks": []},
+                    }
+                }
+            }
+
+    monkeypatch.setattr(
+        launcher_mod,
+        "create_bot_session",
+        lambda role, *, use_fake, fake_state=None: DimensionHopSession(role, state=fake_state),
+    )
+
+    class CaptureLlm(FakeLlm):
+        def __init__(self, name: str) -> None:
+            super().__init__(responses=[FakeLlm.text_response("ok")] * 50)
+
+        async def generate_content_async(self, llm_request: Any, stream: bool = False):
+            for content in llm_request.contents or []:
+                for part in content.parts or []:
+                    if part.text:
+                        seen_prompts.append(part.text)
+            async for resp in super().generate_content_async(llm_request, stream=stream):
+                yield resp
+
+    asyncio.run(
+        run_team(
+            root=tmp_path,
+            minutes=0.02,
+            sim_enabled=False,
+            dry_run=True,
+            turn_delay_s=0.01,
+            llm_factory=CaptureLlm,
+        )
+    )
+    assert any(
+        "Overworld portal is at (10, 64, 20) in overworld" in p
+        and "(-6, 36, 26) in the_nether" in p
+        for p in seen_prompts
+    )

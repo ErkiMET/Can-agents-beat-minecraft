@@ -21,7 +21,7 @@ HOST_TOOLS = {l for l in (ROOT / "tests/host_tools.txt").read_text().splitlines(
 MC_DATA = ROOT / "server/mine-ai-mcp/node_modules/minecraft-data/minecraft-data/data"
 
 
-def harness(tmp_path, role="Gatherer", **edit):
+def harness(tmp_path, role="Portal-Nether", **edit):
     data = json.loads((ROOT / "memory/harness.json").read_text())
     data[role] |= edit
     path = tmp_path / "harness.json"
@@ -51,13 +51,18 @@ def test_pool_is_on_host_and_excludes_forbidden():
 def test_base_roles():
     roles = load_roles(ROOT / "memory/harness.json")
     assert [(r.role, r.bot, r.port) for r in roles] == [(role, bot, 25575 + i) for i, (role, bot) in enumerate(BOTS.items())]
+    assert len(roles) == 3
     for r in roles:
         assert r.tools <= POOL
         assert COMMON | PORTAL_ENTRY | END_GAME <= r.tools
         assert all(f"{bot} = {role}" in r.instructions for role, bot in BOTS.items())
-        assert ("shield" in r.instructions) == (r.role != "Gatherer")
+        assert "shield" in r.instructions
         assert ("allow_without_shield" in r.instructions) == (r.role in ("Portal-Nether", "Pearls-Navigator"))
-    assert {r.role: r.tools - COMMON - END_GAME for r in roles}["Pearls-Navigator"] == {"barter", "locate_stronghold"}
+        assert "airborne" not in r.instructions.lower()
+        assert "shelters" in r.instructions.lower()
+    by_role = {r.role: r for r in roles}
+    assert "food, wood, wool" in by_role["Portal-Nether"].instructions
+    assert by_role["Pearls-Navigator"].tools - COMMON - END_GAME == {"barter", "locate_stronghold"}
 
 
 @pytest.mark.parametrize("tool", ["raw_action", "read_recent_events", "set_survival_policy", "debug_eval"])
@@ -67,8 +72,8 @@ def test_harness_adding_excluded_tool_is_refused(tmp_path, tool):
 
 
 def test_harness_can_move_pool_tools(tmp_path):
-    gatherer = load_roles(harness(tmp_path, add_tools=["use_bucket"], instructions="Carry water."))[0]
-    assert "use_bucket" in gatherer.tools and gatherer.instructions.endswith("Carry water.")
+    portal = load_roles(harness(tmp_path, add_tools=["barter"], instructions="Carry water."))[0]
+    assert "barter" in portal.tools and portal.instructions.endswith("Carry water.")
 
 
 @pytest.mark.parametrize("tool", ["enter_end_portal", "shoot_dragon"])
@@ -94,8 +99,6 @@ def test_bot_names_are_not_minecraft_names():
 
 def test_team_list_shows_special_tools_while_keeping_bot_role_pairs():
     line = team_list()
-    assert "Gunther = Gatherer" in line
-    assert "Gunther = Gatherer (" not in line
     assert "WillSmith = Miner-Smith (use_bucket)" in line
     assert "Fireboy = Portal-Nether (activate_portal, build_structure, use_bucket)" in line
     assert "Vihreakuula = Pearls-Navigator (barter, locate_stronghold)" in line
@@ -107,7 +110,7 @@ def test_team_list_shows_special_tools_while_keeping_bot_role_pairs():
 
 def test_load_roles_builds_team_roster_from_active_harness_tools(tmp_path):
     data = json.loads((ROOT / "memory/harness.json").read_text())
-    data["Gatherer"]["add_tools"] = ["use_bucket"]
+    data["Portal-Nether"]["add_tools"] = ["barter"]
     data["Miner-Smith"]["remove_tools"] = ["use_bucket"]
     path = tmp_path / "harness.json"
     path.write_text(json.dumps(data))
@@ -115,10 +118,25 @@ def test_load_roles_builds_team_roster_from_active_harness_tools(tmp_path):
     roles = load_roles(path)
     for role_obj in roles:
         assert all(f"{bot} = {role}" in role_obj.instructions for role, bot in BOTS.items())
-        assert "Gunther = Gatherer (use_bucket)" in role_obj.instructions
+        assert "Fireboy = Portal-Nether (activate_portal, barter, build_structure, use_bucket)" in role_obj.instructions
         assert "WillSmith = Miner-Smith" in role_obj.instructions
         assert "WillSmith = Miner-Smith (" not in role_obj.instructions
-        assert "Fireboy = Portal-Nether (activate_portal, build_structure, use_bucket)" in role_obj.instructions
+
+
+def test_load_roles_subset_keeps_ports_and_filters_roster():
+    subset = load_roles(ROOT / "memory/harness.json", only=["Miner-Smith", "Pearls-Navigator"])
+    assert [(r.role, r.bot, r.port) for r in subset] == [
+        ("Miner-Smith", "WillSmith", 25576),
+        ("Pearls-Navigator", "Vihreakuula", 25577),
+    ]
+    for r in subset:
+        assert "WillSmith = Miner-Smith" in r.instructions
+        assert "Vihreakuula = Pearls-Navigator" in r.instructions
+        assert "Fireboy = Portal-Nether" not in r.instructions
+
+    for bad in ([], ["Unknown"], ["Miner-Smith", "Miner-Smith"]):
+        with pytest.raises(ValueError, match="--players"):
+            load_roles(ROOT / "memory/harness.json", only=bad)
 
 
 def test_every_role_can_smelt_and_portal_and_smith_know_the_diamond_step():

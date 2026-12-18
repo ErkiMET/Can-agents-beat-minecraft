@@ -105,12 +105,12 @@ def test_zero_crystal_count_without_prior_positive_count_does_not_mark_step_12()
 def test_zero_crystal_count_after_positive_with_bot_within_64_blocks_marks_step_12() -> None:
     tracker = LadderTracker()
     tracker.process_crystal_count(3, elapsed_s=800.0)
-    tracker.process_position("Gunther", "minecraft:the_end", x=40.0, z=40.0, elapsed_s=805.0)
+    tracker.process_position("Fireboy", "minecraft:the_end", x=40.0, z=40.0, elapsed_s=805.0)
     tracker.process_crystal_count(0, elapsed_s=820.0)
 
     assert 12 in tracker.reached
     assert tracker.reached[12].name == "ten crystals"
-    assert tracker.reached[12].player == "Gunther"
+    assert tracker.reached[12].player == "Fireboy"
     assert tracker.reached[12].elapsed_s == 820.0
     assert tracker.crystal_counts == [3, 0]
 
@@ -140,7 +140,7 @@ def test_poll_crystals_runs_rcon_command_and_updates_step_12() -> None:
     from mcteam.ladder import CRYSTAL_RCON_COMMAND
 
     tracker = LadderTracker()
-    tracker.process_position("Gunther", "the_end", x=0.0, z=0.0, elapsed_s=700.0)
+    tracker.process_position("Fireboy", "the_end", x=0.0, z=0.0, elapsed_s=700.0)
     commands: list[str] = []
     responses = iter(["Test passed, count: 4", "Test failed"])
 
@@ -179,7 +179,7 @@ def test_async_pollers_run_and_stop_cleanly(tmp_path) -> None:
     world_dir = tmp_path / "world"
     (world_dir / "stats").mkdir(parents=True)
     tracker = LadderTracker(stats_poll_interval_s=0.01, crystal_poll_interval_s=0.01)
-    tracker.process_position("Gunther", "the_end", x=0.0, z=0.0, elapsed_s=1.0)
+    tracker.process_position("Fireboy", "the_end", x=0.0, z=0.0, elapsed_s=1.0)
 
     save_calls = 0
     crystal_calls = 0

@@ -17,7 +17,7 @@ The admin SHALL have no way to break blocks, pick up items, fight, move or die i
 The admin SHALL observe public chat, the players' logged intents and actions, and each player's status. Observing SHALL NOT change any player's state, including that player's unread chat and event feed. The admin SHALL NOT open any connection to a player's game host. It reads status from the orchestrator's per-player cache instead.
 
 #### Scenario: Chat from outside the team
-- **WHEN** a public chat message comes from a sender that is not one of the four player bots
+- **WHEN** a public chat message comes from a sender that is not one of the player bots
 - **THEN** the admin's model does not receive it, and the run log records it as filtered
 
 #### Scenario: Player still sees its events
@@ -33,7 +33,7 @@ The admin SHALL observe public chat, the players' logged intents and actions, an
 The admin SHALL be able to act only by whispering a single-line message of at most 200 characters to one named teammate. It SHALL have no other tool that changes the game. The whisper is delivered as exactly one `msg <player> <text>` command over RCON, unless the RCON path has been found not to deliver whispers, in which case a fallback bot sends it. The admin SHALL NOT be able to send any other server command.
 
 #### Scenario: Valid whisper
-- **WHEN** the admin whispers "You are the Gatherer: get back to collecting wood and food, the Smith has tools covered" to `Gunther`
+- **WHEN** the admin whispers "You are the Portal-Nether player: get back to supplies and the portal, the Smith has tools covered" to `Fireboy`
 - **THEN** only that player receives the message as a whisper, and the whisper is recorded in the run log
 
 #### Scenario: Whisper too long
@@ -41,7 +41,7 @@ The admin SHALL be able to act only by whispering a single-line message of at mo
 - **THEN** the whisper is refused and nothing is sent, so the admin can write a shorter one
 
 #### Scenario: Whisper to a non-teammate
-- **WHEN** the admin tries to whisper to a name that is not one of the four players
+- **WHEN** the admin tries to whisper to a name that is not one of the player bots
 - **THEN** the whisper is refused and the refusal is logged
 
 #### Scenario: Command injection

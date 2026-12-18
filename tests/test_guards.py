@@ -74,22 +74,26 @@ def test_rationale_trimmed_and_multiline_joined_and_logged_as_intent(tmp_path: P
     assert recs[0]["call_id"] == "c-42"
 
 
-def test_empty_and_overlong_rationale_refused_without_truncation(tmp_path: Path):
+def test_empty_rationale_refused_and_overlong_rationale_truncated(tmp_path: Path):
     logger = RunLogger(tmp_path / "run.jsonl")
     guards = make_player_guards(_gatherer(), logger)
 
     empty_res = guards.before_tool_callback(_tool("collect_block"), {"rationale": "  \n  "}, _ctx())
     assert empty_res == {"error": "state why in rationale"}
 
-    long_text = "x" * 201
+    long_text = " ".join(["mining"] * 45)
+    assert len(long_text) > 200
     long_args = {"rationale": long_text}
     long_res = guards.before_tool_callback(_tool("collect_block"), long_args, _ctx())
     logger.close()
 
-    assert long_res is not None and "error" in long_res
-    assert long_args["rationale"] == long_text  # never truncated
+    assert long_res is None
+    assert len(long_args["rationale"]) <= 200
+    assert long_args["rationale"].endswith("...")
+    assert not long_args["rationale"][:-3].endswith(" ")
     recs = _records(tmp_path / "run.jsonl")
-    assert [r["type"] for r in recs] == ["refusal", "refusal"]
+    assert [r["type"] for r in recs] == ["refusal", "intent"]
+    assert recs[1]["rationale_truncated"] is True
 
 
 def test_one_game_action_per_response_allows_info_tools_and_resets(tmp_path: Path):
@@ -246,3 +250,131 @@ def test_intent_is_logged_and_never_sent_to_chat(tmp_path: Path):
 
     intents = [r for r in _records(tmp_path / "run.jsonl") if r["type"] == "intent"]
     assert [i["rationale"] for i in intents] == ["SECRET_INTENT_NEVER_CHAT", "Gather wood for crafting"]
+
+
+def test_stuck_guard_nudges_blocks_ignores_pending_and_counts_rule_refusals(tmp_path: Path):
+    from mcteam.game_rules import GameRules
+
+    role = Role(
+        role="Portal-Nether",
+        bot="Fireboy",
+        port=25575,
+        instructions="Portal",
+        tools=frozenset({"view_status", "navigate", "collect_block", "eat_food", "send_message", "wait_for_action"}),
+    )
+    logger = RunLogger(tmp_path / "run.jsonl")
+    rules = GameRules(tiers={"obsidian": "diamond"})
+    guards = make_player_guards(role, logger, rules=rules, carried_fn=lambda: {"iron_pickaxe": 1})
+
+    # 7 failures + pending wait_for_action does NOT reset streak; 8th failure triggers nudge.
+    for _ in range(7):
+        guards.record_result("collect_block", "STANCE_AIRBORNE")
+    guards.record_result("wait_for_action", None, pending=True)
+    guards.record_result("collect_block", "ACTION_BUSY")  # handshake ignored
+    guards.record_result("collect_block", "STANCE_AIRBORNE")
+
+    # Nudge refuses one non-survival action once, while survival tools remain open.
+    assert guards.before_tool_callback(_tool("eat_food"), {"rationale": "Stay alive"}, _ctx()) is None
+    guards.reset_response()
+    nudge = guards.before_tool_callback(_tool("navigate"), {"rationale": "Move"}, _ctx())
+    assert nudge is not None and "8 actions all failed" in nudge["error"]
+    guards.reset_response()
+    assert guards.before_tool_callback(_tool("navigate"), {"rationale": "Move anyway"}, _ctx()) is None
+
+    # 8 more tool_tier refusals reach 16 and block collect_block for 5 turns.
+    for _ in range(8):
+        guards.reset_response()
+        res = guards.before_tool_callback(
+            _tool("collect_block"), {"block_name": "obsidian", "rationale": "Mine obsidian"}, _ctx()
+        )
+        assert res is not None and "diamond" in res["error"]
+
+    guards.reset_response()
+    blocked = guards.before_tool_callback(_tool("collect_block"), {"block_name": "oak_log", "rationale": "Chop"}, _ctx())
+    assert blocked is not None and "blocked" in blocked["error"]
+    # Survival and chat remain unblocked.
+    assert guards.before_tool_callback(_tool("send_message"), {"message": "need help", "rationale": "Ask"}, _ctx()) is None
+
+    # After 5 turns the block expires; a settled success clears the streak.
+    for _ in range(5):
+        guards.reset_response()
+    assert guards.before_tool_callback(_tool("collect_block"), {"block_name": "oak_log", "rationale": "Chop"}, _ctx()) is None
+    guards.record_result("collect_block", None)
+    logger.close()
+
+    stuck_recs = [r for r in _records(tmp_path / "run.jsonl") if r["type"] == "stuck"]
+    assert [r["action"] for r in stuck_recs] == ["nudge", "block"]
+    assert stuck_recs[1]["blocked"] == ["collect_block"]
+
+
+def test_pickup_drop_workstation_and_chat_position_guards(tmp_path: Path):
+    from mcteam.context import carried_items
+
+    role = Role(
+        role="Miner-Smith",
+        bot="WillSmith",
+        port=25576,
+        instructions="Mine",
+        tools=frozenset({"pick_up_items", "drop_item", "craft_item", "smelt_item", "send_message", "collect_mob_drop", "view_status"}),
+    )
+    status: dict = {
+        "situation": {
+            "dimension": "overworld",
+            "position": {"x": 10.4, "y": 64.0, "z": -5.6},
+            "inventory": {"stacks": [{"name": "minecraft:iron_ingot", "count": 3}]},
+            "nearby": {"dropped_items": []},
+        }
+    }
+    logger = RunLogger(tmp_path / "run.jsonl")
+    guards = make_player_guards(
+        role,
+        logger,
+        carried_fn=lambda: carried_items(status),
+        status_fn=lambda: status,
+    )
+
+    # pick_up_items refused when status shows 0 drops, allowed once drops appear.
+    refused_pickup = guards.before_tool_callback(_tool("pick_up_items"), {"rationale": "Grab drops"}, _ctx())
+    assert refused_pickup is not None and "no dropped items" in refused_pickup["error"]
+    status["situation"]["nearby"]["dropped_items"] = [{"name": "iron_ingot", "distance": 2}]
+    assert guards.before_tool_callback(_tool("pick_up_items"), {"rationale": "Grab drops"}, _ctx()) is None
+    guards.reset_response()
+
+    # drop_item with to_player defaults allow_equipped=True.
+    drop_args = {"to_player": "Fireboy", "item_name": "iron_ingot", "rationale": "Hand over iron"}
+    assert guards.before_tool_callback(_tool("drop_item"), drop_args, _ctx()) is None
+    assert drop_args["allow_equipped"] is True
+    guards.reset_response()
+
+    # temporary_workstation dropped on craft_item without table, refused on smelt_item without furnace.
+    craft_args = {"item_name": "iron_pickaxe", "temporary_workstation": True, "rationale": "Craft pick"}
+    assert guards.before_tool_callback(_tool("craft_item"), craft_args, _ctx()) is None
+    assert "temporary_workstation" not in craft_args
+    guards.reset_response()
+
+    smelt_args = {"item_name": "raw_iron", "temporary_workstation": True, "rationale": "Smelt iron"}
+    refused_smelt = guards.before_tool_callback(_tool("smelt_item"), smelt_args, _ctx())
+    assert refused_smelt is not None and "no furnace" in refused_smelt["error"]
+
+    # Carrying minecraft:furnace lets smelt_item through (prefix stripped by carried_items).
+    status["situation"]["inventory"]["stacks"].append({"name": "minecraft:furnace", "count": 1})
+    assert guards.before_tool_callback(_tool("smelt_item"), smelt_args, _ctx()) is None
+    guards.reset_response()
+
+    # send_message appends sender position tag.
+    chat_args = {"message": "bringing iron", "rationale": "Share update"}
+    assert guards.before_tool_callback(_tool("send_message"), chat_args, _ctx()) is None
+    assert chat_args["message"] == "bringing iron (10,64,-6 overworld)"
+    guards.reset_response()
+
+    # collect_mob_drop normalizes raw_<meat> aliases to vanilla item IDs.
+    hunt_args = {"mob_name": "cow", "drop_name": "raw_beef", "count": 4, "rationale": "Get food"}
+    assert guards.before_tool_callback(_tool("collect_mob_drop"), hunt_args, _ctx()) is None
+    assert hunt_args["drop_name"] == "beef"
+    guards.reset_response()
+
+    # Non-foreground tools strip stray submission_id to avoid MCP -32602.
+    status_args = {"submission_id": "bad_id", "rationale": "Check inventory"}
+    assert guards.before_tool_callback(_tool("view_status"), status_args, _ctx()) is None
+    assert "submission_id" not in status_args
+    logger.close()

@@ -56,8 +56,8 @@ def test_turn_run_config_caps_llm_calls():
 
 def test_prompt_holds_one_roster_after_sim_moves_a_tool(tmp_path: Path):
     edit: dict[str, Any] = {"instructions": "", "add_tools": [], "remove_tools": []}
-    harness = {role: dict(edit) for role in ("Gatherer", "Miner-Smith", "Portal-Nether", "Pearls-Navigator")}
-    harness["Gatherer"]["add_tools"] = ["use_bucket"]
+    harness = {role: dict(edit) for role in ("Portal-Nether", "Miner-Smith", "Pearls-Navigator")}
+    harness["Portal-Nether"]["add_tools"] = ["barter"]
     path = tmp_path / "harness.json"
     path.write_text(json.dumps(harness))
     role = load_roles(path)[0]
@@ -132,7 +132,7 @@ def test_bounded_prompt_300_turn_session_stays_within_budget_and_keeps_instructi
 
     sys_instr = str(getattr(last_req.config, "system_instruction", "") or "")
     assert role.instructions in sys_instr
-    assert "Gunther = Gatherer" in sys_instr
+    assert "Fireboy = Portal-Nether" in sys_instr
 
     all_text = "\n".join(p.text or "" for c in last_req.contents for p in (c.parts or []))
     assert "pos=(300,64,0)" in all_text
@@ -839,3 +839,12 @@ def test_bounded_prompt_hoists_nested_async_and_sync_status_and_error_past_trunc
     assert bounded_sync["status"] == "partial"
     assert bounded_sync["error"] == "scan truncated at chunk boundary"
     assert len(json.dumps(bounded_sync)) <= 2400
+
+
+def test_position_tag_formats_rounded_coords_and_dimension():
+    from mcteam.context import position_tag
+
+    assert position_tag({"position": {"x": 12.6, "y": 64.1, "z": -3.7}, "dimension": "overworld"}) == "(13,64,-4 overworld)"
+    assert position_tag({"position": {"x": 1, "y": 2, "z": 3}}) == "(1,2,3)"
+    assert position_tag({"position": {"x": True, "y": 2, "z": 3}}) is None
+    assert position_tag({}) is None

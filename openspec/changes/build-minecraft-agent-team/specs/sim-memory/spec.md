@@ -69,7 +69,7 @@ The Proposer and Selector SHALL receive the entire SIM without retrieval or trun
 A harness edit SHALL only change role instructions and add or remove tools within the fixed pool of allowed tools. It SHALL NOT change or turn off the code guards: intent enforcement, role tool checks, command refusal, the chat rate limit, the sender filter and whisper validation. A deterministic validator SHALL reject any edit that goes outside these bounds or contains location knowledge as defined in the player-agents spec.
 
 #### Scenario: Edit adds a forbidden tool
-- **WHEN** the Proposer's edit adds `raw_action` to the Gatherer's tools
+- **WHEN** the Proposer's edit adds `raw_action` to the Portal-Nether's tools
 - **THEN** the validator rejects the edit before selection, and the rejection is logged
 
 #### Scenario: Edit carries a location

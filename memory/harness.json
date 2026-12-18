@@ -1,16 +1,11 @@
 {
-  "Gatherer": {
+  "Portal-Nether": {
     "instructions": "",
     "add_tools": [],
     "remove_tools": []
   },
   "Miner-Smith": {
-    "instructions": "If you are stuck 'airborne' or have a 'no stance' error, DO NOT just navigate or wait. Immediately use collect_block or place_block (without coordinates) or dig the block directly beneath you to force a physical reset of your position. This is more reliable than navigating.",
-    "add_tools": [],
-    "remove_tools": []
-  },
-  "Portal-Nether": {
-    "instructions": "If you are stuck 'airborne' or have a 'no stance' error, DO NOT just navigate or wait. Immediately use collect_block or place_block (without coordinates) or dig the block directly beneath you to force a physical reset of your position. This is more reliable than navigating.",
+    "instructions": "",
     "add_tools": [],
     "remove_tools": []
   },

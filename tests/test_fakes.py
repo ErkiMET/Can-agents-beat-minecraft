@@ -70,7 +70,7 @@ def test_fake_llm_with_adk_runner_and_guards_offline(tmp_path: Path):
     responses = [
         # 1. Empty rationale -> refused by guard
         FakeLlm.tool_call_response("collect_block", {"rationale": ""}),
-        # 2. Over-long rationale -> refused by guard
+        # 2. Over-long rationale -> truncated by guard and executed
         FakeLlm.tool_call_response("collect_block", {"rationale": "r" * 201}),
         # 3. Two parallel game actions -> first allowed, second refused
         FakeLlm.parallel_tool_call_response([
@@ -113,12 +113,15 @@ def test_fake_llm_with_adk_runner_and_guards_offline(tmp_path: Path):
     records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     refusals = [r for r in records if r["type"] == "refusal"]
     intents = [r for r in records if r["type"] == "intent"]
-    assert [r["reason"] for r in refusals] == ["empty_rationale", "rationale_too_long", "parallel_action"]
+    assert [r["reason"] for r in refusals] == ["empty_rationale", "parallel_action"]
     assert [(i["tool"], i["kind"]) for i in intents] == [
+        ("collect_block", "action"),
         ("navigate", "action"),
         ("view_status", "info"),
         ("collect_block", "action"),
     ]
+    assert intents[0]["rationale_truncated"] is True
+    assert len(intents[0]["rationale"]) == 200
 
 
 def test_scripted_responses_include_malformed_json_and_unknown_tool_handled_safely(tmp_path: Path):
