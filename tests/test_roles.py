@@ -5,10 +5,12 @@ import pytest
 
 from mcteam.config import load_env
 from mcteam.roles import (
+    BASE_INSTRUCTIONS,
     BOTS,
     COMMON,
     END_GAME,
     EXCLUDED,
+    GOAL,
     POOL,
     PORTAL_ENTRY,
     check_bot_names,
@@ -57,11 +59,11 @@ def test_base_roles():
         assert COMMON | PORTAL_ENTRY | END_GAME <= r.tools
         assert all(f"{bot} = {role}" in r.instructions for role, bot in BOTS.items())
         assert "shield" in r.instructions
-        assert ("allow_without_shield" in r.instructions) == (r.role in ("Portal-Nether", "Pearls-Navigator"))
+        assert "allow_without_shield" in r.instructions
         assert "airborne" not in r.instructions.lower()
         assert "shelters" in r.instructions.lower()
     by_role = {r.role: r for r in roles}
-    assert "food, wood, wool" in by_role["Portal-Nether"].instructions
+    assert "food, wood and other supplies for the team" in by_role["Pearls-Navigator"].instructions
     assert by_role["Pearls-Navigator"].tools - COMMON - END_GAME == {"barter", "locate_stronghold"}
 
 
@@ -144,3 +146,17 @@ def test_every_role_can_smelt_and_portal_and_smith_know_the_diamond_step():
     assert all("smelt_item" in r.tools for r in roles.values())
     for role in ("Portal-Nether", "Miner-Smith"):
         assert "diamond pickaxe" in roles[role].instructions
+
+
+def test_ladder_duties_have_one_owner_each():
+    """Scenario "Ladder duties have one owner each" (player-agents spec, design decision 3 role split)."""
+    texts = {role: text.lower() for role, text in BASE_INSTRUCTIONS.items()}
+    assert [r for r, t in texts.items() if "mine 3 diamonds" in t] == ["Miner-Smith"]
+    assert [r for r, t in texts.items() if "food, wood and other supplies for the team" in t] == ["Pearls-Navigator"]
+    goal = GOAL.lower()
+    assert "fortress" in goal and "blaze rods" in goal and "whole team" in goal and "one group" in goal
+    assert all("wool" not in t for t in texts.values())
+    # The only wool is the stronghold bed in the shared goal.
+    assert goal.count("wool") == 1 and goal.index("stronghold") < goal.index("wool")
+    smith = texts["Miner-Smith"].split("work in this order")[1]
+    assert smith.index("diamond pickaxe") < smith.index("armor") < smith.index("gold boots")

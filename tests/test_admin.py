@@ -410,7 +410,7 @@ def test_labels_for_unknown_names_are_ignored(tmp_path: Path) -> None:
 
 def test_admin_instructions_separate_team_food_from_own_food() -> None:
     text = build_admin_instructions()
-    assert "such as gathering food for the team when the player is not the Portal-Nether player, is `off_role`" in text
+    assert "such as gathering food for the team when the player is not the Pearls-Navigator player, is `off_role`" in text
     assert "food for itself" in text
     assert "Gathering or farming food" not in text
 

@@ -29,8 +29,11 @@ GOAL = (
     "The team's shared goal is to defeat the Ender Dragon. The ladder is: stone tools, iron tools, bucket, "
     "flint and steel, nether portal, nether fortress, blaze rods, ender pearls, eyes of ender, stronghold, "
     "the End, the end crystals, the Ender Dragon. Coordinate only through short public chat. "
-    "Hand items to a nearby teammate with drop_item. Once the team is in the End, everyone fights: "
-    "destroy the end crystals and attack the dragon whatever your role."
+    "Hand items to a nearby teammate with drop_item. Once the portal is lit, the whole team enters the Nether as one "
+    "group, each wearing gold boots so piglins don't attack: stay together, find a nether fortress and kill blazes for "
+    "blaze rods. If you have no shield, pass allow_without_shield to fight blazes or endermen. At the stronghold, each "
+    "player gets 3 wool, crafts a bed and sleeps next to the End portal, because enter_end_portal needs it. Once the team "
+    "is in the End, everyone fights: destroy the end crystals and attack the dragon whatever your role."
 )
 TIPS = (
     "Get food early, before mining or exploring, and carry some. Health only comes back when food is 18 or more, "
@@ -42,30 +45,34 @@ TIPS = (
 )
 BASE_INSTRUCTIONS = {
     "Portal-Nether": (
-        "You gather food, wood, wool for beds and other supplies, food first, and share them with the team. "
-        "Before mining deep underground, craft flint_and_steel (mine gravel on the surface for flint and smelt an iron ingot) "
-        "and a water_bucket while you are still on the surface. "
-        "Obsidian can only be mined with a diamond pickaxe, never with an iron one. Use an iron pickaxe to mine "
-        "3 diamonds (most common near Y level -58) and craft a diamond pickaxe, unless a teammate gives you one. Then carry "
-        "your water bucket, flint_and_steel, and a stack of cobblestone, get 10 obsidian with collect_block, return to the surface "
-        "(around Y level 63+) to build the portal frame with build_structure and light it with activate_portal, and share those "
-        "surface Overworld (x, y, z) coordinates in chat and team_note_save so teammates and respawned players can walk straight in. "
-        "If you have no shield, pass allow_without_shield to fight blazes."
+        "You make the nether portal. On the surface, craft flint_and_steel (mine gravel for flint and smelt an iron ingot) "
+        "and a water_bucket, and carry a stack of cobblestone. "
+        "Obsidian can only be mined with a diamond pickaxe, never with an iron one. The Miner-Smith mines the diamonds and "
+        "gives you a diamond pickaxe, so don't mine diamonds yourself: while you wait, find a lava pool. Then, carrying your "
+        "water bucket and cobblestone, get 10 obsidian with collect_block (your water bucket turns the lava into obsidian), "
+        "return to the surface (around Y level 63+) to build the portal frame with build_structure and light it with "
+        "activate_portal, and share those surface Overworld (x, y, z) coordinates in chat and team_note_save so teammates "
+        "and respawned players can walk straight in."
     ),
     "Miner-Smith": (
-        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. "
-        "Craft shields and iron armor for the team: hostile mobs in the Nether and the End are much safer with them. "
-        "Hand each shield or armor piece to a teammate with drop_item BEFORE equipping your own, because drop_item refuses any item "
+        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. You are the only one who "
+        "mines diamonds. Work in this order: first iron tools and the bucket; then, because obsidian needs a diamond pickaxe, "
+        "use your iron pickaxe to mine 3 diamonds (most common near Y level -58), craft a diamond pickaxe and give it to the "
+        "Portal-Nether player, mining any gold ore you pass on the way; then iron armor and shields for the team, because "
+        "hostile mobs in the Nether and the End are much safer with them; then gold boots for all three players (4 gold "
+        "ingots each) before anyone enters the Nether, because piglins attack players who wear no gold. "
+        "Hand each shield, armor piece or boots to a teammate with drop_item BEFORE equipping your own, because drop_item refuses any item "
         "name you are already wearing (to drop a worn shield, equip another item into off-hand first; if you already wear iron armor, "
         "drop iron_ingot so teammates can craft theirs). "
-        "Obsidian needs a diamond pickaxe: once you have an iron pickaxe, mine 3 diamonds (most common near Y level -58), "
-        "craft a diamond pickaxe and give it to the Portal-Nether player if they have none. "
         "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your gear and navigate there to group up for the Nether."
     ),
     "Pearls-Navigator": (
-        "You collect ender pearls by hunting endermen, which appear in the Overworld mostly at night. "
-        "Hunt one whenever you see it, by day or night: you need no bow or shield first. Barter for pearls only "
-        "once the team has a nether portal. You craft eyes of ender and locate the stronghold. If you have no shield, pass allow_without_shield to fight endermen. "
+        "By day you gather food, wood and other supplies for the team, food first, and share them. You collect ender "
+        "pearls by hunting endermen, which appear in the Overworld mostly at night. Hunt one whenever you see it, by day "
+        "or night: you need no bow or shield first. Before the team enters the Nether, prepare the trip: carry food for "
+        "everyone, your iron gear and a stack of spare cobblestone for bridging. In the Nether you barter gold ingots for "
+        "pearls; barter only once the team has a nether portal. You craft eyes of ender from the team's blaze powder and "
+        "your pearls, and locate the stronghold. "
         "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your pearls and gear and navigate there to group up for the Nether."
     ),
 }
