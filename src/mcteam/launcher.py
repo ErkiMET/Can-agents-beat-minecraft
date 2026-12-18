@@ -48,6 +48,7 @@ from mcteam.server_log import (
     AdvancementEvent,
     ChatEvent,
     DeathEvent,
+    JoinEvent,
     ServerLogWatcher,
 )
 from mcteam.session import BotSession, create_bot_session, feed_status_to_ladder
@@ -178,9 +179,17 @@ def _dispatch_server_events(
     death_trackers: dict[str, DeathTracker],
     logger: RunLogger,
     dragon_event: asyncio.Event,
+    rcon_send: Callable[[str], Any],
 ) -> None:
     for ev in watcher.poll_for("ladder"):
-        if isinstance(ev, AdvancementEvent):
+        if isinstance(ev, JoinEvent) and ev.player not in BOT_ROLES:
+            # Whitelisted human operators watch in spectator mode; they are never ops (design decision 12).
+            try:
+                rcon_send(f"gamemode spectator {ev.player}")
+                logger.log("game_event", event="spectator", player=ev.player)
+            except Exception as exc:  # noqa: BLE001
+                logger.log("recovery", reason="spectator_failed", player=ev.player, error=str(exc))
+        elif isinstance(ev, AdvancementEvent):
             if ev.player in BOT_ROLES:
                 if ev.advancement != "Acquire Hardware":
                     logger.log(
@@ -640,6 +649,7 @@ async def run_team(
                     death_trackers=death_trackers,
                     logger=logger,
                     dragon_event=dragon_event,
+                    rcon_send=rcon_send,
                 )
                 _flush_session_chat()
                 try:
@@ -717,6 +727,7 @@ async def run_team(
             death_trackers=death_trackers,
             logger=logger,
             dragon_event=dragon_event,
+            rcon_send=rcon_send,
         )
         _flush_session_chat()
         if ladder.dragon_beaten or dragon_event.is_set():

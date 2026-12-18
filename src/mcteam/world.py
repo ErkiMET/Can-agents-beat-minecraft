@@ -59,8 +59,8 @@ def write_server_properties(
         "online-mode": "false",
         "white-list": "true",
         "enforce-whitelist": "true",
-        # Vanilla enables spawn protection once ops.json has an operator; the bots are not ops and spawn
-        # inside it, so with the default of 16 every block they place near spawn silently stays air.
+        # Vanilla enables spawn protection once ops.json has an operator. ops.json is kept empty, but an op
+        # granted from the console would make every block the bots place near spawn silently stay air.
         "spawn-protection": "0",
         "enable-rcon": "true",
         "rcon.password": rcon_password,
@@ -92,17 +92,14 @@ def write_whitelist(
     return path
 
 
-def write_ops(server_dir: Path, operators: Iterable[str]) -> Path:
-    """Write `ops.json` giving each operator level 4, so they can use every command."""
+def write_ops(server_dir: Path) -> Path:
+    """Write an empty `ops.json`: human operators watch as spectators and are never ops (design decision 12).
+
+    Writing it empty also revokes op rights left by an older `prepare-world` or granted from the console.
+    """
     server_dir.mkdir(parents=True, exist_ok=True)
-    seen: set[str] = set()
-    entries = []
-    for name in operators:
-        if name and name not in seen:
-            seen.add(name)
-            entries.append({"uuid": offline_uuid(name), "name": name, "level": 4, "bypassesPlayerLimit": False})
     path = server_dir / "ops.json"
-    path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    path.write_text("[]\n", encoding="utf-8")
     return path
 
 
@@ -258,7 +255,7 @@ def prepare_world(
     write_server_properties(server_dir, rcon_password=rcon_password, rcon_port=rcon_port)
     operators = [op.strip() for op in env.get("OPERATORS", "").split(",") if op.strip()]
     write_whitelist(server_dir, BOTS.values(), operators)
-    write_ops(server_dir, operators)
+    write_ops(server_dir)
 
     if not archive_path.exists():
         world_dir = server_dir / "world"

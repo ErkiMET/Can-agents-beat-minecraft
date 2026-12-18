@@ -805,3 +805,44 @@ def test_nether_milestone_records_overworld_and_nether_coords(
         and "(-6, 36, 26) in the_nether" in p
         for p in seen_prompts
     )
+
+
+def test_operator_join_is_put_in_spectator_mode_and_not_scored(tmp_path: Path) -> None:
+    from mcteam.ladder import LadderTracker
+    from mcteam.launcher import _dispatch_server_events
+    from mcteam.log import RunLogger
+    from mcteam.server_log import ServerLogWatcher
+
+    log_path = tmp_path / "latest.log"
+    log_path.write_text(
+        "[12:00:00] [Server thread/INFO]: Fireboy joined the game\n"
+        "[12:00:01] [Server thread/INFO]: Amanda joined the game\n"
+        "[12:00:02] [Server thread/INFO]: Amanda has made the advancement [Getting an Upgrade]\n"
+        "[12:00:03] [Server thread/INFO]: Bob joined the game\n",
+        encoding="utf-8",
+    )
+    sent: list[str] = []
+
+    def rcon(cmd: str) -> str:
+        if "Bob" in cmd:
+            raise ConnectionError("rcon down")
+        sent.append(cmd)
+        return ""
+
+    logger = RunLogger(tmp_path / "run.jsonl")
+    ladder = LadderTracker(logger=logger)
+    _dispatch_server_events(
+        ServerLogWatcher(log_path),
+        ladder=ladder,
+        death_trackers={},
+        logger=logger,
+        dragon_event=asyncio.Event(),
+        rcon_send=rcon,
+    )
+    logger.close()
+
+    assert sent == ["gamemode spectator Amanda"]
+    records = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {"type": "game_event", "event": "spectator", "player": "Amanda"}.items() <= records[0].items()
+    assert any(r["type"] == "recovery" and r["reason"] == "spectator_failed" and r["player"] == "Bob" for r in records)
+    assert not any(r["type"] == "ladder" for r in records)

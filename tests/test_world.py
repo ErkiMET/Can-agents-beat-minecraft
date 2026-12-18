@@ -411,7 +411,7 @@ def test_default_generate_world_kills_server_that_never_reports_done(tmp_path, m
     assert killed.is_set()
 
 
-def test_spawn_protection_disabled_and_ops_only_from_env(tmp_path):
+def test_spawn_protection_disabled_and_operators_never_ops(tmp_path):
     from mcteam.world import write_ops, write_server_properties, write_whitelist
 
     props = write_server_properties(tmp_path, rcon_password="secret").read_text(encoding="utf-8")
@@ -422,10 +422,6 @@ def test_spawn_protection_disabled_and_ops_only_from_env(tmp_path):
     wl = json.loads(wl_path.read_text(encoding="utf-8"))
     assert [e["name"] for e in wl] == ["Fireboy", "AdminOne", "adminone"]
 
-    ops_path = write_ops(tmp_path, operators=["AdminOne", "adminone", "AdminOne"])
-    ops = json.loads(ops_path.read_text(encoding="utf-8"))
-    assert [(e["name"], e["level"]) for e in ops] == [("AdminOne", 4), ("adminone", 4)]
-
-    # Empty operators writes an empty ops.json (no hardcoded default operators).
-    empty_ops = json.loads(write_ops(tmp_path, operators=[]).read_text(encoding="utf-8"))
-    assert empty_ops == []
+    # Operators are never ops: ops.json is written empty, replacing any older op list.
+    (tmp_path / "ops.json").write_text('[{"name": "AdminOne", "level": 4}]', encoding="utf-8")
+    assert json.loads(write_ops(tmp_path).read_text(encoding="utf-8")) == []

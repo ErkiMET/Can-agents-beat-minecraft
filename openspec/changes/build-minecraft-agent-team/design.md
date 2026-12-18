@@ -271,7 +271,8 @@ Operators need to see where the bots are and how they move. The server stays **v
 - **Human spectator:**
   - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the four player bots and the operators' accounts, plus the admin bot only if the RCON whisper gate fails (decision 7).
   - **Joining as a spectator:**
-    - The log watcher sees an operator join, and the runtime runs `gamemode spectator <name>` over RCON.
+    - The log watcher sees a join by any name that is not a player bot (the whitelist admits only operators), and the runtime runs `gamemode spectator <name>` over RCON. It logs a `game_event` with `event: "spectator"`, or a `recovery` with `reason: "spectator_failed"` if RCON fails.
+    - `prepare-world` writes an empty `ops.json`, which also revokes op rights granted earlier.
     - There is a short window, typically under a second, between the join and the mode change. Operators are told not to act in it. It is not enforced, because vanilla has no per-player default game mode.
   - **Following a bot:**
     - Human operators are not ops, so they can't use `/spectate`, which needs operator level 2.
