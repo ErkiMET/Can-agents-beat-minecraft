@@ -23,7 +23,6 @@ from mcteam.server_log import ServerLogWatcher
 
 TEAM_BOTS = frozenset(BOTS.values())
 BOT_ROLES = {bot: role for role, bot in BOTS.items()}
-PORTAL_STEP = 5  # ladder step "nether portal"; from here drift corrections stop (design decision 7)
 DriftLabel = Literal["in_role", "off_role", "detour"]
 VALID_LABELS = frozenset({"in_role", "off_role", "detour"})
 _MAX_INVENTORY_ITEMS = 8
@@ -410,10 +409,10 @@ class AdminSupervisor:
         cooldown_s: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
         stop_event: asyncio.Event | None = None,
-        ladder_step_fn: Callable[[], int] = lambda: 0,
+        portal_fn: Callable[[], bool] = lambda: False,
     ) -> None:
         self.logger = logger
-        self.ladder_step_fn = ladder_step_fn
+        self.portal_fn = portal_fn  # ladder step 5 verified; drift corrections stop (design decision 7)
         self.tracker = tracker if tracker is not None else DriftTracker()
         self.classifier = classifier
         self.cadence_s = cadence_s
@@ -439,7 +438,7 @@ class AdminSupervisor:
         """Code-side gate: drift threshold met and the player's cool-down has passed."""
         waiting = cooldown_active(self._last_whisper, player, self.clock(), self.cooldown_s)
         # After the portal nearly all work is shared, so a "return to your role" whisper would split the group.
-        after_portal = self.ladder_step_fn() >= PORTAL_STEP
+        after_portal = self.portal_fn()
         return self.tracker.should_correct(player, in_cooldown=waiting, after_portal=after_portal, logger=self.logger)
 
     def _send(self, player: str, text: str) -> dict[str, Any]:

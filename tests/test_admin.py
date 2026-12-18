@@ -717,8 +717,8 @@ def test_admin_instructions_make_the_shared_goal_in_role_for_everyone() -> None:
     assert "is `in_role` for every player" in text
 
 
-@pytest.mark.parametrize(("step", "whispered"), [(4, True), (5, False), (9, False)])
-def test_no_drift_correction_once_the_portal_is_verified(tmp_path: Path, step: int, whispered: bool) -> None:
+@pytest.mark.parametrize("portal", [False, True])
+def test_no_drift_correction_once_the_portal_is_verified(tmp_path: Path, portal: bool) -> None:
     log_path = tmp_path / "run.jsonl"
     logger = RunLogger(log_path)
     rcon_calls: list[str] = []
@@ -729,13 +729,13 @@ def test_no_drift_correction_once_the_portal_is_verified(tmp_path: Path, step: i
         logger=logger,
         tracker=DriftTracker(window_n=1, threshold_m=1),
         classifier=lambda intents, chat, statuses: [{"player": "WillSmith", "label": "off_role"}],
-        ladder_step_fn=lambda: step,
+        portal_fn=lambda: portal,
     )
     asyncio.run(supervisor.review_once_async([{"player": "WillSmith", "rationale": "search the nether for a fortress"}]))
     supervisor.review_once([{"player": "WillSmith", "rationale": "search the nether for a fortress"}])
     logger.close()
-    assert bool(rcon_calls) == whispered
+    assert bool(rcon_calls) == (not portal)
     drift = [r for r in _read_jsonl(log_path) if r["type"] == "drift"]
     # Labels and the threshold are still logged after the portal; only the whisper is withheld.
     assert drift and all(r["labels"] == ["off_role"] and r["threshold_met"] for r in drift)
-    assert all(r["after_portal"] == (not whispered) for r in drift)
+    assert all(r["after_portal"] == portal for r in drift)

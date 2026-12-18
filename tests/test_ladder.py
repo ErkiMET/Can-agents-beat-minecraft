@@ -57,6 +57,17 @@ def test_free_the_end_marks_dragon_beaten() -> None:
     assert tracker.highest_step == 13
 
 
+def test_has_portal_needs_step_5_itself_not_a_higher_step() -> None:
+    """An Overworld pearl reaches step 8 before any portal; the admin's portal gate must not open."""
+    tracker = LadderTracker()
+    tracker.process_stats("Vihreakuula", {"stats": {"minecraft:picked_up": {"minecraft:ender_pearl": 1}}}, elapsed_s=60.0)
+    assert tracker.highest_step == 8
+    assert tracker.has_portal is False
+
+    tracker.process_advancement("Fireboy", "We Need to Go Deeper", elapsed_s=900.0)
+    assert tracker.has_portal is True
+
+
 def test_non_bot_player_is_ignored_for_advancements() -> None:
     tracker = LadderTracker()
     tracker.process_advancement("HumanSpectator", "Free the End", elapsed_s=10.0)

@@ -204,6 +204,11 @@ class LadderTracker:
         return max(self.reached, default=0)
 
     @property
+    def has_portal(self) -> bool:
+        # Steps are not reached in order (an Overworld pearl marks step 8), so check step 5 itself.
+        return 5 in self.reached
+
+    @property
     def has_bot_in_end(self) -> bool:
         return any(pos.dimension == "the_end" for pos in self._positions.values())
 

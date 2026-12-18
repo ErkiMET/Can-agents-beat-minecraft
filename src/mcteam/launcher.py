@@ -525,7 +525,7 @@ async def run_team(
             classifier=make_admin_classifier(admin_agent, logger=logger),
             cadence_s=effective_admin_cadence,
             stop_event=stop_event,
-            ladder_step_fn=lambda: ladder.highest_step,
+            portal_fn=lambda: ladder.has_portal,
         )
 
         proposer_llm = _build_llm("Proposer", _make_dry_run_proposer_llm)
