@@ -190,6 +190,17 @@ A `collect_block` request for `cobblestone` without exact coordinates SHALL be c
 - **WHEN** a player calls `collect_block` for cobblestone in the Nether, in an unknown dimension, or at exact coordinates
 - **THEN** the request goes through unchanged
 
+### Requirement: Item names mine the block that drops them
+A `collect_block` request without exact coordinates that names a mined item instead of a block SHALL be carried out as a request for the block that drops it: `raw_iron`, `raw_gold`, `raw_copper`, `diamond`, `coal`, `lapis_lazuli`, `redstone` and `emerald` as their `_ore` block, and `flint` as `gravel`. The result the player sees SHALL say so, and the run log SHALL keep the name it asked for. Block names and requests at exact coordinates SHALL go through unchanged.
+
+#### Scenario: Raw iron mines iron ore
+- **WHEN** a player calls `collect_block` for 3 `raw_iron`
+- **THEN** the game layer is asked for 3 `iron_ore`, the result tells the player that iron ore was mined because it drops raw iron, and the log shows both names
+
+#### Scenario: Block names are unchanged
+- **WHEN** a player calls `collect_block` for `iron_ore`, `gravel` or `diamond_ore`, or for `raw_iron` at exact coordinates
+- **THEN** the request goes through unchanged
+
 ### Requirement: Empty inventory is stated
 The status line SHALL say that the inventory is empty when the player is known to carry nothing, and SHALL NOT say so when the inventory is unknown.
 

@@ -64,6 +64,22 @@ When a player has spent a sustained period on work outside its role, the admin S
 - **WHEN** a player leaves its role briefly to flee a hostile mob or to answer a teammate's chat request
 - **THEN** the admin does not whisper a correction
 
+#### Scenario: Shared team work
+- **WHEN** the admin's instructions are built
+- **THEN** they hold the shared team goal, and say that work from it, such as searching for the fortress, collecting blaze rods or crafting a bed at the stronghold, is in-role for every player
+
+#### Scenario: No corrections after the portal
+- **GIVEN** the ladder tracker has verified step 5, the nether portal
+- **WHEN** a player's intents meet the drift threshold
+- **THEN** the admin sends no correction, and the labels are still logged
+
+### Requirement: Admin runs in every live run
+A live run SHALL start the admin with the default review cadence unless the run is told otherwise.
+
+#### Scenario: Default run
+- **WHEN** a run starts without an admin cadence option
+- **THEN** the admin's review loop starts with the 60 s default cadence
+
 ### Requirement: Drift threshold is decided in code
 Sustained drift SHALL mean that at least M of the player's last N intents are classified as off-role, and no teammate chat request in that window explains them. N and M are configuration and start strict. The admin's model only classifies intents, in one batched call per review. Code decides whether the threshold is met and sends a fixed correction text.
 
