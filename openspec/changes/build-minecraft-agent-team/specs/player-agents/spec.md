@@ -22,11 +22,22 @@ The system SHALL run three player agents bound to fixed roles — Portal-Nether 
 - **THEN** every player's instructions allow it to work on the crystals and the dragon regardless of its role
 
 ### Requirement: Ladder duties per role
-The Miner-Smith SHALL be the only role told to mine diamonds, and SHALL hand the diamond pickaxe to the Portal-Nether before making gold boots for the team. The Pearls-Navigator SHALL also gather food, wood and supplies for the team and prepare the Nether expedition. The shared goal SHALL send the whole team into the Nether as one group to find the fortress and collect blaze rods. No role's instructions SHALL ask for wool before the stronghold.
+Only the Portal-Nether SHALL be told to mine diamonds, for its own diamond pickaxe. The Miner-Smith SHALL make armor, shields and gold boots for the team. The Pearls-Navigator SHALL also gather wood and supplies and prepare the Nether expedition. The shared goal SHALL send the whole team into the Nether as one group to find the fortress and collect blaze rods. No role's instructions SHALL ask for wool before the stronghold.
 
 #### Scenario: Ladder duties have one owner each
 - **WHEN** the role instructions are built
-- **THEN** only the Miner-Smith's tell it to mine diamonds, only the Pearls-Navigator's tell it to gather food for the team, the shared goal names the fortress and blaze rods as a whole-team task, and no role's text mentions wool before the stronghold
+- **THEN** only the Portal-Nether's tell it to mine diamonds, the Miner-Smith's tell it to make armor, shields and gold boots without diamonds, the shared goal names the fortress and blaze rods as a whole-team task, and no role's text mentions wool before the stronghold
+
+### Requirement: Food and fuel duties
+The Pearls-Navigator SHALL be told to gather food for the team first, cook meat before handing it out, and hand food out at the portal meetup and on a chat request. The Portal-Nether and the Miner-Smith SHALL be told to get at least 3 food items on the surface before their main work, and no shared tip SHALL tell every player to get food before mining. Every role SHALL be told to mine coal ore when it is in sight, with any pickaxe, and to smelt with coal.
+
+#### Scenario: Food duties have one owner
+- **WHEN** the role instructions are built
+- **THEN** only the Pearls-Navigator's tell it to gather and cook food for the team, the Portal-Nether's and the Miner-Smith's ask for at least 3 food items on the surface, and the shared tips no longer say to get food before mining
+
+#### Scenario: Coal for smelting
+- **WHEN** the role instructions are built
+- **THEN** every role's text tells it to mine coal ore with any pickaxe and smelt with coal
 
 ### Requirement: Per-role tool access
 Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (observe, move, survive, build basics, hand over items, use portals) plus its role-specific ladder actions. Any other tool call SHALL be refused before reaching the game. Role tool lists SHALL be a subset of a fixed code-defined pool that excludes `debug_*`, `raw_action`, `note_save`, `note_read`, `read_recent_events` (loop-only), `query_bot_data`, and `set_survival_policy`.
@@ -200,6 +211,69 @@ A `collect_block` request without exact coordinates that names a mined item inst
 #### Scenario: Block names are unchanged
 - **WHEN** a player calls `collect_block` for `iron_ore`, `gravel` or `diamond_ore`, or for `raw_iron` at exact coordinates
 - **THEN** the request goes through unchanged
+
+### Requirement: Obsidian needs a water bucket unless it is near
+A `collect_block` request for obsidian without exact coordinates, from a player known to carry no `water_bucket`, SHALL go through only when existing obsidian is within 32 blocks of the player. Otherwise it SHALL be refused, and the refusal SHALL tell the player to fill its bucket with `use_bucket` at water and ask again. A request from a player carrying a `water_bucket`, a request at exact coordinates, and a request with an unknown inventory SHALL go through unchanged.
+
+#### Scenario: Obsidian far away and no water bucket
+- **GIVEN** the Portal-Nether player carries an empty bucket and the nearest obsidian is 136 blocks away
+- **WHEN** it calls `collect_block` for 10 obsidian
+- **THEN** the call is refused, the refusal says to fill the bucket with water first, and the log records a `refusal` with the reason `no_water_bucket`
+
+#### Scenario: Obsidian near
+- **GIVEN** a player carries no water bucket and obsidian is 20 blocks away
+- **WHEN** it calls `collect_block` for obsidian
+- **THEN** the request goes through unchanged
+
+#### Scenario: Water bucket carried
+- **WHEN** a player carrying a `water_bucket` calls `collect_block` for obsidian
+- **THEN** the request goes through unchanged, without a block search by code
+
+### Requirement: Water is pointed out to an empty bucket
+Before each turn in the Overworld, when a player is known to carry an empty `bucket` and no `water_bucket`, code SHALL look for water, and when water is within 16 blocks the prompt header SHALL say where it is and tell the player to fill its bucket with `use_bucket`. Code SHALL NOT fill the bucket itself.
+
+#### Scenario: Water nearby
+- **GIVEN** a player carries an empty bucket and water is 6 blocks away
+- **WHEN** its next turn starts
+- **THEN** its prompt header names the water's distance and position and tells it to fill the bucket now
+
+#### Scenario: No bucket or water far away
+- **WHEN** a player carries no empty bucket, already carries a water bucket, is outside the Overworld, or the nearest water is over 16 blocks away
+- **THEN** the prompt header has no water line
+
+### Requirement: Eating continues to a full bar
+After a player's `eat_food` call settles successfully with food below 18, code SHALL eat the same food again, without a model call, until food is 18 or more, that food runs out, a bite fails, or 10 bites have been eaten. Each extra bite SHALL be logged with `by_code: true`.
+
+#### Scenario: One bite is not enough
+- **GIVEN** a player has food 8 and carries 5 cooked mutton
+- **WHEN** its `eat_food` call for cooked mutton settles with food 14
+- **THEN** code eats one more cooked mutton, stops at food 18 or more, and logs that bite with `by_code: true`
+
+#### Scenario: Food runs out
+- **WHEN** a player eats its last item of a food before reaching 18
+- **THEN** code eats no more
+
+### Requirement: Cooked food is eaten first
+An `eat_food` call that names a raw meat, fish or potato SHALL eat its cooked or baked form instead when the player is known to carry it. The result SHALL say so, and the log SHALL keep the name the player asked for.
+
+#### Scenario: Raw mutton while carrying cooked mutton
+- **WHEN** a player carrying raw and cooked mutton calls `eat_food` for `mutton`
+- **THEN** the game layer is asked to eat `cooked_mutton`, the result says so, and the log shows both names
+
+#### Scenario: Only raw food carried
+- **WHEN** a player carrying only raw mutton, or with an unknown inventory, calls `eat_food` for `mutton`
+- **THEN** the request goes through unchanged
+
+### Requirement: Hints after failed eating and smelting
+When `eat_food` fails because the player carries no such food, the result SHALL tell the player to ask the Pearls-Navigator, by its bot name, for cooked food in chat. When `smelt_item` fails with `SMELT_FUEL_MISSING`, the result SHALL tell the player to mine coal ore nearby with any pickaxe.
+
+#### Scenario: Out of food
+- **WHEN** the Miner-Smith's `eat_food` call fails because it carries no such food
+- **THEN** the result tells it to ask Vihreakuula for cooked food in chat
+
+#### Scenario: Out of fuel
+- **WHEN** a `smelt_item` call fails with `SMELT_FUEL_MISSING`
+- **THEN** the result tells the player to mine coal ore nearby, which any pickaxe can do
 
 ### Requirement: Empty inventory is stated
 The status line SHALL say that the inventory is empty when the player is known to carry nothing, and SHALL NOT say so when the inventory is unknown.

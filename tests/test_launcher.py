@@ -578,7 +578,8 @@ def test_run_refuses_a_block_using_each_bots_own_inventory(tmp_path: Path, monke
     class MinerSession(FakeBotSession):
         async def view_status(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
             pickaxe = "iron_pickaxe" if self.role.bot == "WillSmith" else "diamond_pickaxe"
-            stacks = [{"name": pickaxe, "count": 1}]
+            # A water bucket, so the obsidian check (decision 17, use 5) leaves only the pickaxe tier to test.
+            stacks = [{"name": pickaxe, "count": 1}, {"name": "water_bucket", "count": 1}]
             return {"result": {"situation": {"vitals": {"health": 20, "food": 20}, "inventory": {"stacks": stacks}}}}
 
     monkeypatch.setattr(

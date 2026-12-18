@@ -13,6 +13,7 @@ from mcteam.roles import (
     GOAL,
     POOL,
     PORTAL_ENTRY,
+    TIPS,
     check_bot_names,
     load_roles,
     team_list,
@@ -141,22 +142,41 @@ def test_load_roles_subset_keeps_ports_and_filters_roster():
             load_roles(ROOT / "memory/harness.json", only=bad)
 
 
-def test_every_role_can_smelt_and_portal_and_smith_know_the_diamond_step():
+def test_every_role_can_smelt_and_portal_knows_the_diamond_step():
     roles = {r.role: r for r in load_roles(ROOT / "memory/harness.json")}
     assert all("smelt_item" in r.tools for r in roles.values())
-    for role in ("Portal-Nether", "Miner-Smith"):
-        assert "diamond pickaxe" in roles[role].instructions
+    assert "diamond pickaxe" in roles["Portal-Nether"].instructions
 
 
 def test_ladder_duties_have_one_owner_each():
     """Scenario "Ladder duties have one owner each" (player-agents spec, design decision 3 role split)."""
     texts = {role: text.lower() for role, text in BASE_INSTRUCTIONS.items()}
-    assert [r for r, t in texts.items() if "mine 3 diamonds" in t] == ["Miner-Smith"]
-    assert [r for r, t in texts.items() if "food, wood and other supplies for the team" in t] == ["Pearls-Navigator"]
+    assert [r for r, t in texts.items() if "mine 3 diamonds" in t] == ["Portal-Nether"]
+    assert all("wait" not in t for t in texts.values() if "diamond" in t)
     goal = GOAL.lower()
     assert "fortress" in goal and "blaze rods" in goal and "whole team" in goal and "one group" in goal
     assert all("wool" not in t for t in texts.values())
     # The only wool is the stronghold bed in the shared goal.
     assert goal.count("wool") == 1 and goal.index("stronghold") < goal.index("wool")
     smith = texts["Miner-Smith"].split("work in this order")[1]
-    assert smith.index("diamond pickaxe") < smith.index("armor") < smith.index("gold boots")
+    assert smith.index("iron tools") < smith.index("armor") < smith.index("gold boots")
+    assert "never mine diamonds" in texts["Miner-Smith"]
+    portal = texts["Portal-Nether"]
+    assert portal.index("iron pickaxe") < portal.index("mine 3 diamonds") < portal.index("obsidian with collect_block")
+
+
+def test_food_duties_have_one_owner():
+    """Scenario "Food duties have one owner" (player-agents requirement "Food and fuel duties")."""
+    texts = {role: text.lower() for role, text in BASE_INSTRUCTIONS.items()}
+    team_food = [r for r, t in texts.items() if "for the team, food first" in t]
+    assert team_food == ["Pearls-Navigator"]
+    navigator = texts["Pearls-Navigator"]
+    assert "cook" in navigator and "portal meetup" in navigator and "drop_item" in navigator
+    assert [r for r, t in texts.items() if "at least 3 food items on the surface" in t] == ["Portal-Nether", "Miner-Smith"]
+    assert "before mining" not in TIPS.lower() and "food early" not in TIPS.lower()
+
+
+def test_every_role_is_told_to_smelt_with_coal():
+    """Scenario "Coal for smelting" (player-agents requirement "Food and fuel duties")."""
+    roles = load_roles(ROOT / "memory/harness.json")
+    assert all("coal_ore" in r.instructions and "any pickaxe" in r.instructions for r in roles)

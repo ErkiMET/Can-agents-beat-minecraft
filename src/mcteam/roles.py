@@ -36,38 +36,44 @@ GOAL = (
     "is in the End, everyone fights: destroy the end crystals and attack the dragon whatever your role."
 )
 TIPS = (
-    "Get food early, before mining or exploring, and carry some. Health only comes back when food is 18 or more, "
-    "so eat before your health drops. Any type of log or planks works in recipes, even if an error names one, such "
+    "Health only comes back when food is 18 or more, so eat before your health drops. "
+    "Mine coal_ore whenever you see it, with any pickaxe, even a wooden one, and smelt with coal: one coal smelts "
+    "8 items, one log only 1.5. Any type of log or planks works in recipes, even if an error names one, such "
     "as pale_oak_log. Craft one item per craft_item call. If a teammate asks in chat for help or an item, "
     "reply in chat and help if you can. Never build shelters, walls or boxes, and never wait out the night: your bot "
     "defends itself. If you or a teammate is in danger, walk away from the mobs and keep working on the ladder. "
     "You keep your inventory after death, so never run back to your death spot—continue your task from where you respawn."
 )
+SURFACE_FOOD = (
+    "Before your main work, get at least 3 food items on the surface, then leave food gathering to the Pearls-Navigator. "
+)
 BASE_INSTRUCTIONS = {
     "Portal-Nether": (
-        "You make the nether portal. On the surface, craft flint_and_steel (mine gravel for flint and smelt an iron ingot) "
-        "and a water_bucket, and carry a stack of cobblestone. "
-        "Obsidian can only be mined with a diamond pickaxe, never with an iron one. The Miner-Smith mines the diamonds and "
-        "gives you a diamond pickaxe, so don't mine diamonds yourself: while you wait, find a lava pool. Then, carrying your "
-        "water bucket and cobblestone, get 10 obsidian with collect_block (your water bucket turns the lava into obsidian), "
-        "return to the surface (around Y level 63+) to build the portal frame with build_structure and light it with "
-        "activate_portal, and share those surface Overworld (x, y, z) coordinates in chat and team_note_save so teammates "
-        "and respawned players can walk straight in."
+        "You make the nether portal, and you need nobody else's tools for it. " + SURFACE_FOOD +
+        "On the surface, craft flint_and_steel (mine gravel for flint and smelt an iron ingot), a bucket and an iron "
+        "pickaxe, and carry a stack of cobblestone. Fill your bucket with use_bucket as soon as water is near. "
+        "Obsidian can only be mined with a diamond pickaxe, never with an iron one, so you mine the diamonds yourself: "
+        "go down with your iron pickaxe, mine 3 diamonds (most common near Y level -58) and craft a diamond pickaxe. "
+        "Then, carrying your water bucket and cobblestone, get 10 obsidian with collect_block (your water bucket turns "
+        "lava into obsidian), return to the surface (around Y level 63+) to build the portal frame with build_structure "
+        "and light it with activate_portal, and share those surface Overworld (x, y, z) coordinates in chat and "
+        "team_note_save so teammates and respawned players can walk straight in."
     ),
     "Miner-Smith": (
-        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. You are the only one who "
-        "mines diamonds. Work in this order: first iron tools and the bucket; then, because obsidian needs a diamond pickaxe, "
-        "use your iron pickaxe to mine 3 diamonds (most common near Y level -58), craft a diamond pickaxe and give it to the "
-        "Portal-Nether player, mining any gold ore you pass on the way; then iron armor and shields for the team, because "
-        "hostile mobs in the Nether and the End are much safer with them; then gold boots for all three players (4 gold "
-        "ingots each) before anyone enters the Nether, because piglins attack players who wear no gold. "
+        "You mine stone, iron and other ores, smelt them, and craft tools, armor and the bucket. " + SURFACE_FOOD +
+        "Never mine diamonds: the Portal-Nether mines its own. Work in this order: first iron tools and the bucket; "
+        "then iron armor and shields for the team, mining any gold ore you pass, because hostile mobs in the Nether and "
+        "the End are much safer with them; then gold boots for all three players (4 gold ingots each) before anyone "
+        "enters the Nether, because piglins attack players who wear no gold. "
         "Hand each shield, armor piece or boots to a teammate with drop_item BEFORE equipping your own, because drop_item refuses any item "
         "name you are already wearing (to drop a worn shield, equip another item into off-hand first; if you already wear iron armor, "
         "drop iron_ingot so teammates can craft theirs). "
         "Once Portal-Nether shares the Overworld portal coordinates in chat/team notes, bring your gear and navigate there to group up for the Nether."
     ),
     "Pearls-Navigator": (
-        "By day you gather food, wood and other supplies for the team, food first, and share them. You collect ender "
+        "By day you gather food, wood and other supplies for the team, food first, and share them. Cook meat before "
+        "you hand it out, with smelt_item, a carried furnace and coal: cooked meat fills about three times as much as raw. "
+        "Hand cooked food to teammates with drop_item at the portal meetup and whenever one asks in chat. You collect ender "
         "pearls by hunting endermen, which appear in the Overworld mostly at night. Hunt one whenever you see it, by day "
         "or night: you need no bow or shield first. Before the team enters the Nether, prepare the trip: carry food for "
         "everyone, your iron gear and a stack of spare cobblestone for bridging. In the Nether you barter gold ingots for "

@@ -607,6 +607,7 @@ def make_bounded_prompt_callback(
     max_turns: int = 8,
     max_result_chars: int = 160,
     max_current_result_chars: int = 2400,
+    hint_fn: Callable[[], str | None] = lambda: None,
 ) -> Callable[[CallbackContext, LlmRequest], LlmResponse | None]:
     """Create an ADK before_model_callback that keeps prompt context bounded and prefix-cache friendly."""
     # load_roles already adds the roster, with any tools SIM moved; the default one is only for a role built without it.
@@ -623,8 +624,10 @@ def make_bounded_prompt_callback(
         _filter_end_game_tools(llm_request, snap["dimension"])
 
         death = death_tracker.for_turn(callback_context.invocation_id) if death_tracker is not None else None
+        hint = hint_fn()
         header = "\n".join([
             format_status_line(raw_status, death),
+            *([hint] if hint else []),
             _format_notes(notes_fn()),
             _format_chat(chat_fn()),
         ])

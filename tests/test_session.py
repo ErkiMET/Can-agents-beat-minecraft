@@ -118,6 +118,12 @@ def test_mcp_bot_session_reconnect_swaps_toolset_and_preserves_note_tools() -> N
     observer_reconnects = 0
 
     class StubObserver:
+        async def find_blocks(self, block_names: list[str], *, rationale: str = "") -> dict[str, Any]:
+            return {}
+
+        async def eat_food(self, food_name: str, *, rationale: str = "") -> dict[str, Any]:
+            return {}
+
         async def read_recent_events(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
             return {}
 
@@ -204,6 +210,12 @@ def test_mcp_bot_session_concurrent_reconnect_and_close_never_leaks_toolsets() -
                 closed_ids.append(self.idx)
 
         class StubObserver:
+            async def find_blocks(self, block_names: list[str], *, rationale: str = "") -> dict[str, Any]:
+                return {}
+
+            async def eat_food(self, food_name: str, *, rationale: str = "") -> dict[str, Any]:
+                return {}
+
             async def read_recent_events(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
                 return {}
 
@@ -260,6 +272,12 @@ def test_mcp_bot_session_concurrent_reconnect_and_close_never_leaks_toolsets() -
                 closed_ids.append(self.idx)
 
         class StubObserver:
+            async def find_blocks(self, block_names: list[str], *, rationale: str = "") -> dict[str, Any]:
+                return {}
+
+            async def eat_food(self, food_name: str, *, rationale: str = "") -> dict[str, Any]:
+                return {}
+
             async def read_recent_events(self, *, response_format: str = "json", rationale: str = "") -> dict[str, Any]:
                 return {}
 

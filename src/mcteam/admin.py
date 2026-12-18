@@ -253,7 +253,7 @@ def build_admin_instructions() -> str:
         "(a short break: fleeing danger, eating food already carried, or answering a teammate's "
         "chat request). Work that belongs to another role, such as gathering food for the team when "
         "the player is not the Pearls-Navigator player, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
-        "own role is `in_role`: wood, stone or iron (diamonds only for the Miner-Smith), crafting and smelting its own tools, and "
+        "own role is `in_role`: wood, stone or iron (diamonds only for the Portal-Nether), crafting and smelting its own tools, and "
         "food for itself. Work from the team's shared goal is `in_role` for every player, such as searching "
         "the Nether for a fortress, collecting blaze rods, following the team to the stronghold, crafting a bed "
         "there, or fighting in the End.\n"

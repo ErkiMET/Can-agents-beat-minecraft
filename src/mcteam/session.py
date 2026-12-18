@@ -141,6 +141,26 @@ class _McpObserver:
             },
         )
 
+    async def find_blocks(self, block_names: list[str], *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        """Read-only `view_blocks` find: the nearest loaded blocks of each name, with their distance."""
+        return await self.call_tool(
+            "view_blocks",
+            {"find": {"block_names": block_names}, "response_format": "json", "rationale": rationale},
+        )
+
+    async def eat_food(self, food_name: str, *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        """One bite by code, for eating to a full bar (design decision 17, use 5)."""
+        return await self.call_tool(
+            "eat_food",
+            {
+                "food_name": food_name,
+                "submission_id": f"eat_{uuid.uuid4().hex[:8]}",
+                "wait_timeout_ms": 15_000,
+                "response_format": "json",
+                "rationale": rationale,
+            },
+        )
+
     async def close(self) -> None:
         async with self._lock:
             task = self._task
@@ -195,6 +215,10 @@ class BotSession(Protocol):
         rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]: ...
 
+    async def find_blocks(self, block_names: list[str], *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]: ...
+
+    async def eat_food(self, food_name: str, *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]: ...
+
     async def reconnect(self, agent: LlmAgent | None = None) -> None: ...
 
     async def close(self) -> None: ...
@@ -228,6 +252,10 @@ class _Observer(Protocol):
         response_format: str = "json",
         rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]: ...
+
+    async def find_blocks(self, block_names: list[str], *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]: ...
+
+    async def eat_food(self, food_name: str, *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]: ...
 
     async def reconnect(self) -> None: ...
 
@@ -309,6 +337,12 @@ class McpBotSession:
             response_format=response_format,
             rationale=rationale,
         )
+
+    async def find_blocks(self, block_names: list[str], *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        return await self._observer.find_blocks(block_names, rationale=rationale)
+
+    async def eat_food(self, food_name: str, *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        return await self._observer.eat_food(food_name, rationale=rationale)
 
     async def reconnect(self, agent: LlmAgent | None = None) -> None:
         """Reset observer, swap the MCP toolset, and update agent.tools preserving non-MCP tools."""
@@ -444,6 +478,14 @@ class FakeBotSession:
         rationale: str = ORCHESTRATOR_RATIONALE,
     ) -> dict[str, Any]:
         return {"state": "settled", "dropped": items}
+
+    async def find_blocks(self, block_names: list[str], *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        # The dry-run world has no blocks to find; tests pass their own find function.
+        return {"blocks": {"find": [{"name": name, "found": 0, "listed": []} for name in block_names]}}
+
+    async def eat_food(self, food_name: str, *, rationale: str = ORCHESTRATOR_RATIONALE) -> dict[str, Any]:
+        # The dry run keeps its own food state in the fake tools; code bites stop at once.
+        return {"state": "settled", "output": {"result": {"status": "failed", "error": "[EAT_FOOD_MISSING] dry run"}}}
 
     async def close(self) -> None:
         self.closed = True

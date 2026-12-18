@@ -426,10 +426,32 @@ def test_block_names_and_exact_cells_are_not_swapped(tmp_path: Path, args: dict[
     assert "rules" not in seen[0]
 
 
-def _run_collect(tmp_path: Path, args: dict[str, Any], dimension: str | None) -> tuple[list[str], dict[str, Any], list[Any]]:
+def _found(name: str, distance: float | None, *, level: int | None = None) -> dict[str, Any]:
+    """A view_blocks find result with at most one block of `name` at `distance`."""
+    listed = [] if distance is None else [{
+        "x": 3, "y": 62, "z": int(distance), "name": name, "shape": "liquid" if name == "water" else "solid",
+        **({} if level is None else {"level": level}), "distance": distance, "above": "air", "below": "stone",
+    }]
+    return {"blocks": {"find": [{"name": name, "found": len(listed), "listed": listed}]}}
+
+
+def _run_collect(
+    tmp_path: Path,
+    args: dict[str, Any],
+    dimension: str | None,
+    *,
+    carried: dict[str, int] | None = None,
+    nearest: float | None = None,
+    searches: list[list[str]] | None = None,
+) -> tuple[list[str], dict[str, Any], list[Any]]:
     """Run one player turn that calls collect_block with `args`; return blocks mined, the logged call, results seen."""
     ran: list[str] = []
     seen: list[Any] = []
+
+    async def find_blocks(block_names: list[str], *, rationale: str = "") -> dict[str, Any]:
+        if searches is not None:
+            searches.append(list(block_names))
+        return _found(block_names[0], nearest)
 
     def collect_block(block_name: str, rationale: str = "", **kwargs: Any) -> dict[str, Any]:
         ran.append(block_name)
@@ -449,7 +471,9 @@ def _run_collect(tmp_path: Path, args: dict[str, Any], dimension: str | None) ->
         tools=[collect_block],
         guards=make_player_guards(role, logger),
         logger=logger,
+        carried_fn=lambda: carried,
         dimension_fn=lambda: dimension,
+        find_blocks=find_blocks,
     )
 
     async def read_events(*, response_format: str, rationale: str) -> dict[str, Any]:
@@ -461,5 +485,44 @@ def _run_collect(tmp_path: Path, args: dict[str, Any], dimension: str | None) ->
     asyncio.run(PlayerLoop(role, agent, read_events, read_status, logger=logger).run_turn(1))
     logger.close()
 
-    call = next(r for r in map(json.loads, (tmp_path / "run.jsonl").read_text().splitlines()) if r["type"] == "tool_call")
+    call = next((r for r in map(json.loads, (tmp_path / "run.jsonl").read_text().splitlines()) if r["type"] == "tool_call"), {})
     return ran, call, seen
+
+
+def _refusals(tmp_path: Path) -> list[dict[str, Any]]:
+    return [r for r in map(json.loads, (tmp_path / "run.jsonl").read_text().splitlines()) if r["type"] == "refusal"]
+
+
+def test_obsidian_far_away_without_water_bucket_is_refused(tmp_path: Path):
+    """Scenario "Obsidian far away and no water bucket" (player-agents spec)."""
+    searches: list[list[str]] = []
+    args = {"block_name": "obsidian", "count": 10, "rationale": "For the portal"}
+    ran, _, seen = _run_collect(tmp_path, args, "overworld", carried={"bucket": 1}, nearest=136.0, searches=searches)
+    assert ran == [] and searches == [["obsidian"]]
+    assert [r["reason"] for r in _refusals(tmp_path)] == ["no_water_bucket"]
+    assert "use_bucket" in seen[0]["error"] and "water" in seen[0]["error"]
+
+
+@pytest.mark.parametrize("nearest", [None, 32.5])
+def test_obsidian_refused_when_none_is_found_or_just_out_of_range(tmp_path: Path, nearest: float | None):
+    ran, _, _ = _run_collect(tmp_path, {"block_name": "obsidian", "rationale": "Portal"}, "overworld", carried={}, nearest=nearest)
+    assert ran == [] and [r["reason"] for r in _refusals(tmp_path)] == ["no_water_bucket"]
+
+
+def test_obsidian_near_goes_through_without_water_bucket(tmp_path: Path):
+    """Scenario "Obsidian near" (player-agents spec)."""
+    ran, _, _ = _run_collect(tmp_path, {"block_name": "obsidian", "rationale": "Portal"}, "overworld", carried={"bucket": 1}, nearest=20.0)
+    assert ran == ["obsidian"] and _refusals(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("carried", "extra"),
+    [({"water_bucket": 1}, {}), (None, {}), ({"bucket": 1}, {"x": 1, "y": 12, "z": 2})],
+    ids=["water_bucket", "unknown_inventory", "exact_cell"],
+)
+def test_obsidian_goes_through_without_a_search(tmp_path: Path, carried: dict[str, int] | None, extra: dict[str, int]):
+    """Scenario "Water bucket carried", plus an unknown inventory and exact coordinates (player-agents spec)."""
+    searches: list[list[str]] = []
+    args = {"block_name": "minecraft:obsidian", "rationale": "Portal", **extra}
+    ran, _, _ = _run_collect(tmp_path, args, "overworld", carried=carried, nearest=136.0, searches=searches)
+    assert ran == ["minecraft:obsidian"] and searches == [] and _refusals(tmp_path) == []

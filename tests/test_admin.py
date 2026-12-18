@@ -413,6 +413,7 @@ def test_admin_instructions_separate_team_food_from_own_food() -> None:
     assert "such as gathering food for the team when the player is not the Pearls-Navigator player, is `off_role`" in text
     assert "food for itself" in text
     assert "Gathering or farming food" not in text
+    assert "diamonds only for the Portal-Nether" in text
 
 
 def test_admin_instructions_say_preparing_for_own_role_is_in_role() -> None:

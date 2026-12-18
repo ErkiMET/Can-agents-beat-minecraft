@@ -483,6 +483,8 @@ async def run_team(
                 rules=rules,
                 carried_fn=_carried,
                 dimension_fn=_dimension,
+                find_blocks=session.find_blocks,
+                eat_food=session.eat_food,
                 wait_for_action=session.wait_for_action,
                 stop_event=stop_event,
             )
@@ -503,6 +505,7 @@ async def run_team(
                 wait_for_action=session.wait_for_action,
                 drop_item=session.drop_item,
                 notes_fn=lambda: notes.read(10),
+                find_blocks=session.find_blocks,
             )
             player_loops.append(ploop)
 

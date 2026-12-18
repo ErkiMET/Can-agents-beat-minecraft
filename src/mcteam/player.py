@@ -24,6 +24,7 @@ from mcteam.context import (
     TURN_RUN_CONFIG,
     DeathTracker,
     _unwrap_status_dict,
+    carried_items,
     extract_status_snapshot,
     make_bounded_prompt_callback,
     run_bounded_turn,
@@ -46,6 +47,77 @@ ITEM_TO_BLOCK = {
     "lapis_lazuli": "lapis_ore",
     "flint": "gravel",
 }
+# Water and obsidian distances from design decision 17, use 5: first guesses, to check against the next runs.
+OBSIDIAN_NEAR_BLOCKS = 32  # existing obsidian closer than this beats fetching water and finding lava
+WATER_NEAR_BLOCKS = 16
+NO_WATER_BUCKET_REFUSAL = (
+    "no obsidian within {near} blocks and you carry no water_bucket: fill your bucket with use_bucket at water, "
+    "then ask again; with a water bucket, collect_block makes obsidian from lava"
+)
+
+
+def nearest_found(view_blocks_result: Any, name: str, *, source_only: bool = False) -> dict[str, Any] | None:
+    """The nearest block of `name` in a `view_blocks` find result; with source_only, only still water or lava."""
+    for d in _iter_response_dicts(view_blocks_result):
+        blocks = d.get("blocks")
+        find = (blocks if isinstance(blocks, dict) else d).get("find")
+        for entry in find if isinstance(find, list) else []:
+            if not isinstance(entry, dict) or entry.get("name") != name:
+                continue
+            listed = [b for b in entry.get("listed") or [] if isinstance(b, dict) and isinstance(b.get("distance"), int | float)]
+            if source_only:
+                listed = [b for b in listed if not b.get("level")]  # level 0 or absent is a source
+            return min(listed, key=lambda b: b["distance"], default=None)
+    return None
+
+
+# Eating, cooked food and fuel (decision 17, use 5).
+RAW_TO_COOKED = {
+    "beef": "cooked_beef", "porkchop": "cooked_porkchop", "mutton": "cooked_mutton", "chicken": "cooked_chicken",
+    "rabbit": "cooked_rabbit", "cod": "cooked_cod", "salmon": "cooked_salmon", "potato": "baked_potato",
+}
+FULL_FOOD = 18  # health only regenerates from here
+MAX_CODE_BITES = 10
+CODE_BITE_RATIONALE = "eat to a full food bar"
+OUT_OF_FOOD_HINT = f"ask {BOTS['Pearls-Navigator']} (Pearls-Navigator) for cooked food in chat"
+OUT_OF_FUEL_HINT = "mine coal_ore nearby: any pickaxe works, and one coal smelts 8 items"
+
+
+def _eating(result: Any) -> dict[str, Any] | None:
+    """The `eating` evidence of a settled eat_food result, or None."""
+    for d in _iter_response_dicts(result):
+        eating = d.get("eating")
+        if isinstance(eating, dict):
+            return eating
+    return None
+
+
+def _wants_another_bite(eating: dict[str, Any] | None) -> bool:
+    if eating is None or not eating.get("consumed"):
+        return False
+    hunger, left = eating.get("hungerAfter"), eating.get("inventoryAfter")
+    return isinstance(hunger, int | float) and hunger < FULL_FOOD and isinstance(left, int) and left > 0
+
+
+async def water_hint(raw_status: Any, find_blocks: Callable[..., Any] | None) -> str | None:
+    """Prompt line pointing an empty bucket to still water within WATER_NEAR_BLOCKS, Overworld only (decision 17)."""
+    carried = carried_items(raw_status)
+    if find_blocks is None or carried is None or not carried.get("bucket") or carried.get("water_bucket"):
+        return None
+    if str(extract_status_snapshot(raw_status)["dimension"]).removeprefix("minecraft:") != "overworld":
+        return None
+    try:
+        water = nearest_found(await _maybe_await(find_blocks(["water"])), "water", source_only=True)
+    except Exception:  # noqa: BLE001 - a failed search only costs the hint
+        return None
+    if water is None or water["distance"] > WATER_NEAR_BLOCKS:
+        return None
+    return (
+        f"Water {water['distance']:g} blocks away at ({water['x']}, {water['y']}, {water['z']}): "
+        "fill your bucket now with use_bucket."
+    )
+
+
 STANCE_AIRBORNE_HINT = (
     "STANCE_AIRBORNE is harmless: it is safe to move and nothing bad happens if you do. "
     "Use navigate to walk a few blocks to open ground, then repeat what you were doing."
@@ -533,6 +605,8 @@ def create_player_agent(
     carried_fn: Callable[[], Mapping[str, int] | None] = lambda: None,
     dimension_fn: Callable[[], str | None] = lambda: None,
     *,
+    find_blocks: Callable[..., Any] | None = None,
+    eat_food: Callable[..., Any] | None = None,
     wait_for_action: Callable[..., Any] | None = None,
     sync_poll_cap_s: float = 60.0,
     stop_event: asyncio.Event | None = None,
@@ -541,7 +615,30 @@ def create_player_agent(
     wrapper = async_wrapper or AsyncActionWrapper()
     run_logger = logger if logger is not None else guards.logger
 
-    before_callbacks: list[Callable[..., Any]] = [guards.before_tool_callback, wrapper.before_tool_callback]
+    async def _obsidian_needs_water(tool: Any, args: Any, tool_context: Any) -> dict[str, Any] | None:
+        """Refuse obsidian far away without a water bucket: mine-ai-mcp then searches instead of casting it (decision 17)."""
+        if (getattr(tool, "name", None) or str(tool)) != "collect_block" or find_blocks is None:
+            return None
+        if str(args.get("block_name")).strip().lower().removeprefix("minecraft:") != "obsidian":
+            return None
+        carried = carried_fn()
+        if carried is None or carried.get("water_bucket") or any(args.get(axis) is not None for axis in "xyz"):
+            return None
+        try:
+            nearest = nearest_found(await _maybe_await(find_blocks(["obsidian"])), "obsidian")
+        except Exception:  # noqa: BLE001 - a failed search must not block the call
+            return None
+        if nearest is not None and nearest["distance"] <= OBSIDIAN_NEAR_BLOCKS:
+            return None
+        message = NO_WATER_BUCKET_REFUSAL.format(near=OBSIDIAN_NEAR_BLOCKS)
+        if run_logger is not None:
+            run_logger.log("refusal", player=role.bot, role=role.role, tool="collect_block", reason="no_water_bucket", detail=message)
+        guards.record_result("collect_block", "no_water_bucket")
+        return {"error": message}
+
+    before_callbacks: list[Callable[..., Any]] = [
+        guards.before_tool_callback, _obsidian_needs_water, wrapper.before_tool_callback,
+    ]
     after_callback: Callable[..., Any] = wrapper.after_tool_callback
     on_error_callback: Callable[..., Any] | list[Callable[..., Any]] = guards.on_tool_error_callback
 
@@ -559,6 +656,14 @@ def create_player_agent(
             key = _call_key(tool_name, tool_context)
             executed_calls.add(key)
             extra: dict[str, Any] = {}
+            if tool_name == "eat_food":
+                food = str(args.get("food_name")).strip().lower().removeprefix("minecraft:")
+                cooked = RAW_TO_COOKED.get(food)
+                carried = carried_fn()
+                if cooked and carried is not None and carried.get(cooked):
+                    args["food_name"] = cooked
+                    swapped_calls[key] = f"this call eats {cooked} instead of {food}: cooked food fills more"
+                    extra["requested_food"] = food
             asked = str(args.get("block_name")).strip().lower().removeprefix("minecraft:")
             anywhere = tool_name == "collect_block" and all(args.get(axis) is None for axis in "xyz")
             # Natural cobblestone is mostly spawner-room walls; stone is everywhere and drops the same item.
@@ -686,6 +791,15 @@ def create_player_agent(
                 fields["error"] = err
             note = swapped_calls.pop(key, None)
             lines = [note] if note else []
+            bite_records: list[tuple[str, dict[str, Any]]] = []
+            if tool_name == "eat_food" and eat_food is not None and err is None and not _is_pending_response(logged_result):
+                bite_records, bite_note = await _eat_to_full(_eating(logged_result))
+                if bite_note:
+                    lines.append(bite_note)
+            if err == "EAT_FOOD_MISSING":
+                lines.append(OUT_OF_FOOD_HINT)
+            if err == "SMELT_FUEL_MISSING":
+                lines.append(OUT_OF_FUEL_HINT)
             if err == "STANCE_AIRBORNE":
                 lines.append(STANCE_AIRBORNE_HINT)
             if (
@@ -718,8 +832,44 @@ def create_player_agent(
             if auto_waited and override is None and isinstance(tool_response, dict):
                 override = tool_response
             run_logger.log("tool_result", **fields)
+            for record_type, record in bite_records:
+                run_logger.log(record_type, **record)
             guards.record_result(tool_name, err, pending=_is_pending_response(logged_result))
             return override
+
+        async def _eat_to_full(eating: dict[str, Any] | None) -> tuple[list[tuple[str, dict[str, Any]]], str | None]:
+            """Eat the same food again in code until food is FULL_FOOD, it runs out, a bite fails or MAX_CODE_BITES."""
+            assert eat_food is not None
+            records: list[tuple[str, dict[str, Any]]] = []
+            bites = eaten = 0
+            while _wants_another_bite(eating) and bites < MAX_CODE_BITES:
+                assert eating is not None
+                food = str(eating.get("food"))
+                base = {"player": role.bot, "role": role.role, "tool": "eat_food", "by_code": True}
+                records.append(("tool_call", {**base, "args": {"food_name": food, "rationale": CODE_BITE_RATIONALE}}))
+                bites += 1
+                try:
+                    result = await _maybe_await(eat_food(food, rationale=CODE_BITE_RATIONALE))
+                    payload = _unwrap_tool_payload(result)
+                    act_id = payload.get("actionId") if isinstance(payload, dict) else None
+                    if _is_pending_response(result) and wait_for_action is not None and act_id:
+                        result = await _maybe_await(
+                            wait_for_action(action_id=str(act_id), timeout_ms=15_000, response_format="json",
+                                            rationale=ORCHESTRATOR_RATIONALE)
+                        )
+                except Exception as exc:  # noqa: BLE001 - a failed bite only ends the meal
+                    records.append(("tool_result", {**base, "result": {"ok": False, "error": str(exc)}, "error": str(exc)}))
+                    break
+                bite_err = extract_tool_error(result)
+                records.append(("tool_result", {**base, "result": result, **({"error": bite_err} if bite_err else {})}))
+                if bite_err is not None or _is_pending_response(result):
+                    break
+                eating = _eating(result)
+                eaten += 1
+            hunger = eating.get("hungerAfter") if eating is not None else None
+            if not eaten or not isinstance(hunger, int | float):
+                return records, None
+            return records, f"code ate {eaten} more {eating.get('food') if eating else ''}: food is now {hunger:g}"
 
         def _log_tool_error(tool: Any, args: Any, tool_context: Any, error: Exception) -> dict[str, Any] | None:
             tool_name = getattr(tool, "name", None) or str(tool)
@@ -889,8 +1039,11 @@ class PlayerLoop:
         max_turns: int = 8,
         max_result_chars: int = 160,
         max_current_result_chars: int = 2400,
+        find_blocks: Callable[..., Any] | None = None,
     ) -> None:
         self.role = role
+        self.find_blocks = find_blocks
+        self.water_line: str | None = None
         self.agent = agent
         self.read_recent_events = read_recent_events
         self.view_status = view_status
@@ -945,6 +1098,7 @@ class PlayerLoop:
             status_fn=self.current_status,
             notes_fn=notes_fn if notes_fn is not None else list,
             chat_fn=lambda: self.latest_chat,
+            hint_fn=lambda: self.water_line,
             death_tracker=self.death_tracker,
             max_turns=max_turns,
             max_result_chars=max_result_chars,
@@ -1105,11 +1259,14 @@ class PlayerLoop:
                             )
 
             self._status_is_fresh = True
+            self.water_line = await water_hint(self._last_raw_status, self.find_blocks)
 
             if self.agent.before_model_callback is not None:
                 prompt = f"{drained_prefix}Turn {turn}. Choose your next step and state your intent in the tool's rationale."
             else:
                 prompt = f"{drained_prefix}{build_turn_prompt(turn, status, chat_lines)}"
+                if self.water_line:
+                    prompt += f"\n{self.water_line}"
             session_id = await self._ensure_session()
             msg = types.Content(role="user", parts=[types.Part(text=prompt)])
             return await run_bounded_turn(
