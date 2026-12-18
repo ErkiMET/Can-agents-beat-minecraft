@@ -168,15 +168,20 @@ class ServerManager:
         )
         self.proc = proc
         assert proc.stdout is not None
+        need_rcon = self._props.get("enable-rcon", "").strip().lower() == "true"
         ready = threading.Event()
         saw_done = False
+        rcon_ready = not need_rcon
 
         def _read_stdout() -> None:
-            nonlocal saw_done
+            nonlocal saw_done, rcon_ready
             try:
                 for line in proc.stdout:
                     if not saw_done and "Done" in line:
                         saw_done = True
+                    if not rcon_ready and "RCON running on" in line:
+                        rcon_ready = True
+                    if saw_done and rcon_ready:
                         ready.set()
             except (OSError, ValueError):
                 pass
@@ -191,12 +196,16 @@ class ServerManager:
             raise
         if not ready_ok:
             self.stop()
+            missing = "Done" if not saw_done else "RCON listener"
             raise TimeoutError(
-                f"Minecraft server did not report Done within {self.startup_timeout}s"
+                f"Minecraft server did not report {missing} within {self.startup_timeout}s"
             )
         if not saw_done:
             self.stop()
             raise RuntimeError("Minecraft server exited before reporting Done")
+        if not rcon_ready:
+            self.stop()
+            raise RuntimeError("Minecraft server exited before RCON listener started")
 
     def rcon(self, cmd: str) -> str:
         """Send an RCON command to the running server."""
