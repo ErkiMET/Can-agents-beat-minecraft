@@ -7,7 +7,7 @@ Defines the three role-bound player agents that play the game through mine-ai-mc
 ## ADDED Requirements
 
 ### Requirement: Three players with fixed roles
-The system SHALL run three player agents bound to fixed roles — Portal-Nether (`Fireboy`, also gathering food, wood, wool and supplies), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`). Each role's instructions SHALL state its 13-step ladder duties, the shared Ender Dragon goal, and every teammate's name and role. Bot names SHALL be unique, 3–16 chars of `[A-Za-z0-9_]`, and SHALL NOT be `Server`, `Rcon`, a special-power name, or a Minecraft entity, block or item name.
+The system SHALL run three player agents bound to fixed roles — Portal-Nether (`Fireboy`), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`). Each role's instructions SHALL state its 13-step ladder duties, the shared Ender Dragon goal, and every teammate's name and role. Bot names SHALL be unique, 3–16 chars of `[A-Za-z0-9_]`, and SHALL NOT be `Server`, `Rcon`, a special-power name, or a Minecraft entity, block or item name.
 
 #### Scenario: Roles are assigned at start
 - **WHEN** a run starts
@@ -20,6 +20,13 @@ The system SHALL run three player agents bound to fixed roles — Portal-Nether 
 #### Scenario: End game is shared
 - **WHEN** the team has entered the End
 - **THEN** every player's instructions allow it to work on the crystals and the dragon regardless of its role
+
+### Requirement: Ladder duties per role
+The Miner-Smith SHALL be the only role told to mine diamonds, and SHALL hand the diamond pickaxe to the Portal-Nether before making gold boots for the team. The Pearls-Navigator SHALL also gather food, wood and supplies for the team and prepare the Nether expedition. The shared goal SHALL send the whole team into the Nether as one group to find the fortress and collect blaze rods. No role's instructions SHALL ask for wool before the stronghold.
+
+#### Scenario: Ladder duties have one owner each
+- **WHEN** the role instructions are built
+- **THEN** only the Miner-Smith's tell it to mine diamonds, only the Pearls-Navigator's tell it to gather food for the team, the shared goal names the fortress and blaze rods as a whole-team task, and no role's text mentions wool before the stronghold
 
 ### Requirement: Per-role tool access
 Each player SHALL be offered only its role's mine-ai-mcp tools: common tools (observe, move, survive, build basics, hand over items, use portals) plus its role-specific ladder actions. Any other tool call SHALL be refused before reaching the game. Role tool lists SHALL be a subset of a fixed code-defined pool that excludes `debug_*`, `raw_action`, `note_save`, `note_read`, `read_recent_events` (loop-only), `query_bot_data`, and `set_survival_policy`.

@@ -17,7 +17,7 @@ The results are descriptive. With a single seed, one candidate edit per round, f
   - A Minecraft Java 1.21.4 server on seed `97996358` (the world of the mine-ai-mcp `beat-the-game` run), difficulty Easy.
   - Each run starts from a fresh copy of the world.
   - There is one **mine-ai-mcp** host per player bot. mine-ai-mcp is an external dependency pinned to a commit. It is cloned outside the repository's tracked files and is never copied into the repo or patched.
-- **Four player agents** with fixed roles (Gatherer, Miner-Smith, Portal-Nether, Pearls-Navigator), playing as the bots `Gunther`, `WillSmith`, `Fireboy` and `Vihreakuula`.
+- **Three player agents** with fixed roles (Portal-Nether, Miner-Smith, Pearls-Navigator), playing as the bots `Fireboy`, `WillSmith` and `Vihreakuula`. The Pearls-Navigator also gathers food, wood and supplies for the team, and the whole team goes into the Nether together for the fortress and blaze rods.
   - Every player has the tools needed to observe, move, survive and do basic work. Only specialised ladder actions are restricted to a role.
   - Players coordinate only through public in-game chat. Each chat line they read is labelled with the sender's role.
 - **Admin agent:** a supervisor with no bot of its own.
@@ -39,7 +39,7 @@ The results are descriptive. With a single seed, one candidate edit per round, f
 - **Run logging and metrics:** every run writes a structured log. Progress is scored on the paper's 13-step ladder (stone tools to Ender Dragon). Each step is checked against server-side evidence (server log advancements, server stats files and RCON queries), never against agent claims.
 - **Offline check:** a test suite and a dry-run mode run without Lehmus or a Minecraft server, so reviewers can confirm the code runs. They use a fake game toolset and a fake model.
 - **World view:** a read-only sampler records each bot's position and explored area from its host's SQLite data, for plots and the step-12 check. The live 2D web map, replay and the automated human-spectator setup are **won't do unless time allows**. The server stays vanilla.
-- **Sender filter:** players and the admin only receive chat from the four player bots and whispers from `Rcon` (the admin's RCON whispers). A bot's own outgoing chat is dropped. Anything else, such as a human spectator's chat, is filtered in code and logged.
+- **Sender filter:** players and the admin only receive chat from the three player bots and whispers from `Rcon` (the admin's RCON whispers). A bot's own outgoing chat is dropped. Anything else, such as a human spectator's chat, is filtered in code and logged.
 - **No pre-scouted knowledge:** no prompt, note or memory may contain coordinates, routes or locations taken from the mine-ai-mcp dataset, any seed map or an earlier run. General game knowledge that holds in every world, such as "diamonds are most common near Y=-58", is allowed.
 - **Repo hygiene:** the repo will be public, so the Lehmus API key lives only in `.env`. The course documents and the `mine-ai-mcp-main/` checkout are git-ignored.
 

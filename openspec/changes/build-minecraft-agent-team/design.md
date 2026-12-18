@@ -22,7 +22,7 @@ The repository is empty apart from this OpenSpec setup. See proposal.md for the 
 **Goals:**
 - A stack that one command starts and stops on a single machine.
 - Seven agents in two orchestration levels:
-  - **In-run:** a group chat among four players, supervised by the admin.
+  - **In-run:** a group chat among three players, supervised by the admin.
   - **Between runs:** a Proposer → Selector loop that evolves the player harness (SIM).
 - Hard enforcement in code (callbacks and tool wrappers) of the rules the specs make non-negotiable: intent first, one action per response, role tools within a fixed pool, no commands, chat rate limit, whisper limits, no pre-scouted locations.
 - Runs that survive LLM errors, disconnects and long durations without crashing, plus an offline dry run that proves the code runs.
@@ -83,9 +83,9 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
 | Role | Tools |
 |---|---|
 | **Common** | `view_status`, `view_blocks`, `view_frontier`, `view_crafting_requirements`, `wait_for_action`, `cancel_foreground_action`, `navigate`, `explore_frontier`, `pick_up_items`, `drop_item`, `eat_food`, `equip`, `use_container`, `send_message`, `craft_item`, `sleep`, `collect_block`, `place_block`, `collect_mob_drop`, `smelt_item`, `enter_nether_portal`, `enter_end_portal` |
-| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` (also gathers food, wood, wool and supplies for the team) |
+| Portal-Nether | `use_bucket`, `build_structure`, `activate_portal` |
 | Miner-Smith | `use_bucket` |
-| Pearls-Navigator | `barter`, `locate_stronghold` |
+| Pearls-Navigator | `barter`, `locate_stronghold` (also gathers food, wood and supplies for the team) |
 | **End game, all roles** | `destroy_end_crystal`, `shoot_dragon`, `attack_dragon_perch`, `prepare_dragon_perch` |
 
 - **Why so much is common:**
@@ -95,16 +95,22 @@ Each player connects to its own mine-ai-mcp host with `StreamableHTTPConnectionP
     - every role must be able to follow into the End
     - `barter` only works in the Nether
     - `enter_nether_portal` is also the way back out of the Nether
-  - **Sleep:** `enter_end_portal` refuses unless the bot has slept in a bed within 128 blocks during the session, which is another reason `sleep` is common.
+  - **Sleep:** `enter_end_portal` refuses unless the bot has slept in a bed within 128 blocks during the session, which is another reason `sleep` is common. No role gathers wool early. At the stronghold each player gets 3 wool, crafts a bed and sleeps near the End portal (by day this only sets the respawn point). Rejected: removing `sleep` and passing `allow_distant_respawn: true` in code, because a death in the End would then respawn the bot at world spawn, far from the fight.
   - **Cost:** the filter no longer stops a player from doing another role's basic work. That drift is left to the admin (decision 7). The filter still guarantees that only the right role builds and lights portals, barters or locates the stronghold.
 - **`sleep`:** the default `playersSleepingPercentage` is kept, so a night only passes when every Overworld player is asleep. The main value of the tool is setting the respawn point.
 - **`smelt_item`** is common, so every role can smelt its own iron and cook its own food. It was first limited to the Miner-Smith and then shared with the Portal-Nether; in the run of 2026-12-17 the Pearls-Navigator held 36 raw iron and a furnace but could not smelt. Rejected: asking the Miner-Smith and falling back after no reply, because weak models track waiting badly and a promise to deliver guarantees nothing.
-- **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team and handing each one over before making the next. The Portal-Nether and Pearls-Navigator instructions say to use `allow_without_shield` when they have no shield.
+- **Shields:** `collect_mob_drop` refuses hostile mobs (blazes, endermen) unless the bot carries a shield or the call passes `allow_without_shield`. The Miner-Smith's instructions include crafting shields for the team and handing each one over before making the next. The shared goal text tells every role to use `allow_without_shield` when it has no shield, because the whole team fights blazes in the Nether.
 - **General game knowledge in the instructions (issue #75):** both 30-minute runs stalled at the nether portal, so the base instructions state facts that hold in every world. They contain no locations from this one.
-  - **Portal-Nether and Miner-Smith:** obsidian needs a diamond pickaxe, and diamonds are most common near Y=-58.
+  - **Portal-Nether and Miner-Smith:** obsidian needs a diamond pickaxe, and diamonds are most common near Y=-58. Only the Miner-Smith mines diamonds (see the role split below).
   - **Pearls-Navigator:** hunt an enderman whenever one is near, by day or night, without first preparing a bow or shield. Barter only once the team has a nether portal.
   - **All roles:** get food early and eat before health drops, any log or plank works in recipes, craft one item per call, and answer teammates' requests in chat.
   - **Recipes, drops and tool requirements** are not added here one by one. Code looks them up (decision 17).
+- **Role split (revised 2026-12-18):** the move from four bots to three gave the Gatherer's duties to the Portal-Nether by mistake and dropped "find the fortress and collect blaze rods" from every role, so steps 6–7 had no owner. The duties are now:
+  - **Portal-Nether (`Fireboy`):** flint and steel, a water bucket and a stack of cobblestone, then find a lava pool. With the diamond pickaxe from the Miner-Smith, get 10 obsidian with `collect_block` (mine-ai-mcp casts obsidian from lava with the carried water bucket), build and light the portal on the surface, and share its Overworld coordinates in chat and the team note.
+  - **Miner-Smith (`WillSmith`):** in this order: stone and iron tools and the bucket; 3 diamonds, a diamond pickaxe, handed to the Portal-Nether (mining any gold ore it passes); iron armor and shields for the team; gold boots for all three players before anyone enters the Nether, because piglins attack players who wear no gold; then bring the gear to the portal.
+  - **Pearls-Navigator (`Vihreakuula`):** food, wood and supplies for the team by day, food first; hunt endermen by night. Before the Nether it prepares the expedition: food, iron gear and spare blocks for bridging. In the Nether it barters gold for pearls. It crafts the eyes of ender and locates the stronghold.
+  - **Whole team:** enters the Nether as one group, finds the fortress and collects blaze rods together. One group rather than a split search, because a weak model coordinates badly at a distance.
+  - **Rejected: a "bucket portal"** poured from lava into a cobblestone mold, which needs no diamonds. mine-ai-mcp has no cast tool, so the model would have to plan the mold and about ten exact lava pours itself.
 - **Excluded for every role:**
   - `debug_*` and `raw_action`
   - `note_save`/`note_read`, because shared notes come from our own tool (decision 6)
@@ -269,7 +275,7 @@ Operators need to see where the bots are and how they move. The server stays **v
   - It draws a canvas per dimension with bot markers, trails, shading for explored chunks, death and ladder markers from the log watcher (decision 9), and a side feed of latest intents, chat and whispers.
   - It binds to `127.0.0.1` by default. LAN binding is an explicit option.
 - **Human spectator:**
-  - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the four player bots and the operators' accounts, plus the admin bot only if the RCON whisper gate fails (decision 7).
+  - `server.properties` sets `white-list=true` and `enforce-whitelist=true`. The whitelist holds the three player bots and the operators' accounts, plus the admin bot only if the RCON whisper gate fails (decision 7).
   - **Joining as a spectator:**
     - The log watcher sees a join by any name that is not a player bot (the whitelist admits only operators), and the runtime runs `gamemode spectator <name>` over RCON. It logs a `game_event` with `event: "spectator"`, or a `recovery` with `reason: "spectator_failed"` if RCON fails.
     - `prepare-world` writes an empty `ops.json`, which also revokes op rights granted earlier.
@@ -291,7 +297,7 @@ Operators need to see where the bots are and how they move. The server stays **v
 ### 13. Sender filter on chat and whispers
 - Only the player loop reads a player's events (decision 14). It calls `read_recent_events` in JSON mode before every model call and passes the structured events through a plain filter function before anything reaches the prompt:
   - It drops events with `direction: "outgoing"`, the bot's own messages, so a player doesn't read back its own chat as if a teammate sent it.
-  - It keeps `chat` events only when `username` is one of the four player bots.
+  - It keeps `chat` events only when `username` is one of the three player bots.
   - It keeps `whisper` events only when `username` is `Rcon`, the admin's RCON whispers. With the fallback admin bot (decision 7), the bot's name is allowed instead.
   - It labels every kept line with the sender's role, for example `<WillSmith (Miner-Smith)> need 3 obsidian` and `<Rcon (Admin)> ...`.
 - The admin's `read_team_chat` applies the same chat rule to the chat lines from the log watcher.
@@ -397,13 +403,13 @@ In the two 30-minute runs the players chased each other to hand items over (5 of
 
   | Role | Own steps | When they are done, until step 11 |
   |---|---|---|
-  | Portal-Nether | 4–7 (plus food/wood/chest early) | help with the team's lowest missing step |
-  | Miner-Smith | 1–3 | shields, then a diamond pickaxe for the Portal-Nether |
-  | Pearls-Navigator | 8–10 | help with the team's lowest missing step |
+  | Portal-Nether | 4–5 | help with the team's lowest missing step |
+  | Miner-Smith | 1–3 | a diamond pickaxe for the Portal-Nether, then armor and shields, then gold boots for everyone |
+  | Pearls-Navigator | 8–10 (plus food/wood/chest early, and expedition supplies) | help with the team's lowest missing step |
 
-  From step 11 all roles share the same next step. The texts are constants in code, one line per step, and hold no locations.
-- **The work is split from iron onwards.** Every player makes its own wood and stone tools, because waiting for one smith would have been slower in all logged runs. After that each works on its own steps. The Miner-Smith and the Portal-Nether both go for diamonds. No player waits for another: it smelts its own iron if nobody has delivered any.
-- **Handing items over:** with `drop_item` when the teammate is within about 30 blocks, otherwise through the chest with `use_container`. The instructions say so, and the Gatherer's tell it to craft and place the chest early.
+  Steps 6–7 (fortress, blaze rods) belong to the whole team as one group. From step 11 all roles share the same next step. The texts are constants in code, one line per step, and hold no locations.
+- **The work is split from iron onwards.** Every player makes its own wood and stone tools, because waiting for one smith would have been slower in all logged runs. After that each works on its own steps. Only the Miner-Smith goes for diamonds; while it does, the Portal-Nether prepares flint and steel, the water bucket and cobblestone and finds lava (decision 3, role split). Otherwise no player waits for another: it smelts its own iron if nobody has delivered any.
+- **Handing items over:** with `drop_item` when the teammate is within about 30 blocks, otherwise through the chest with `use_container`. The instructions say so, and the Pearls-Navigator's tell it to craft and place the chest early.
 - **`in_a_hole` is refused** unless every item is on a short junk list in code (dirt, gravel, granite, diorite, andesite and similar). It makes a sealed disposal pit, and the Miner-Smith lost 4 ingots, a shield and 12 raw iron in it while meaning to store them.
 - **Chat stays visible for 5 minutes** with its age, and is read before every model call (decision 14).
 - **Limit:** players were often 50–250 blocks from spawn, so a trip to the chest can still be too long. The board only informs, and a player may ignore it.

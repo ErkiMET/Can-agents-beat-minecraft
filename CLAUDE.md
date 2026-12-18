@@ -20,7 +20,7 @@ This file guides Claude Code (claude.ai/code) when working in this repository.
 
 ## System at a glance
 
-- **3 player agents** with fixed roles: Portal-Nether (`Fireboy`, also gathers food, wood, wool and supplies), Miner-Smith (`WillSmith`), and Pearls-Navigator (`Vihreakuula`).
+- **3 player agents** with fixed roles: Portal-Nether (`Fireboy`), Miner-Smith (`WillSmith`, the only diamond miner; it also makes gold boots for the team), and Pearls-Navigator (`Vihreakuula`, also gathers food, wood and supplies and prepares the Nether trip). The whole team goes into the Nether together for the fortress and blaze rods. Nobody gathers wool until the stronghold beds (design decision 3).
   - Each has its own mine-ai-mcp host and bot. Hosts listen on ports 25575-25577, in that order. Bot names live only in the role definitions, and everything else is derived from them.
   - Each player sees only its role's tools, via an ADK `tool_filter` plus a callback guard. The basic survival, observation, hand-over and portal-travel tools are common to all roles. Only specialised ladder actions are role-specific (design decision 3).
   - Players coordinate only through public in-game chat. The loop labels each chat line with the sender's role.
