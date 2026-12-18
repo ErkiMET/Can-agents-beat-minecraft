@@ -18,11 +18,12 @@ from pydantic import BaseModel, field_validator
 from mcteam import server_log
 from mcteam.context import extract_status_snapshot
 from mcteam.log import REDACTED, RunLogger, redact_value
-from mcteam.roles import BASE_INSTRUCTIONS, BOTS
+from mcteam.roles import BASE_INSTRUCTIONS, BOTS, GOAL
 from mcteam.server_log import ServerLogWatcher
 
 TEAM_BOTS = frozenset(BOTS.values())
 BOT_ROLES = {bot: role for role, bot in BOTS.items()}
+PORTAL_STEP = 5  # ladder step "nether portal"; from here drift corrections stop (design decision 7)
 DriftLabel = Literal["in_role", "off_role", "detour"]
 VALID_LABELS = frozenset({"in_role", "off_role", "detour"})
 _MAX_INVENTORY_ITEMS = 8
@@ -254,12 +255,14 @@ def build_admin_instructions() -> str:
         "chat request). Work that belongs to another role, such as gathering food for the team when "
         "the player is not the Pearls-Navigator player, is `off_role` unless a teammate asked for it. Getting what the player itself needs for its "
         "own role is `in_role`: wood, stone or iron (diamonds only for the Miner-Smith), crafting and smelting its own tools, and "
-        "food for itself.\n"
+        "food for itself. Work from the team's shared goal is `in_role` for every player, such as searching "
+        "the Nether for a fortress, collecting blaze rods, following the team to the stronghold, crafting a bed "
+        "there, or fighting in the End.\n"
         "For intent classification, respond with strict JSON only — a single JSON object "
         "`{\"labels\": [{\"player\": ..., \"label\": ..., \"team_request\": false}]}` with no "
         "markdown fences, explanations, or surrounding prose.\n"
         "Code decides when to whisper a correction and sends a fixed text.\n\n"
-        f"Team roles:\n{role_rows}"
+        f"Team roles:\n{role_rows}\n\nShared goal, for every player: {GOAL}"
     )
 
 
@@ -296,13 +299,14 @@ class DriftTracker:
         *,
         has_team_request: bool = False,
         in_cooldown: bool = False,
+        after_portal: bool = False,
         logger: RunLogger | None = None,
     ) -> bool:
         window = self._windows.get(player, deque())
         off_role_count = sum(1 for lbl, _ in window if lbl == "off_role")
         any_request = has_team_request or any(req for _, req in window)
         threshold_met = off_role_count >= self.threshold_m and not any_request
-        triggered = threshold_met and not in_cooldown
+        triggered = threshold_met and not in_cooldown and not after_portal
         if logger is not None:
             logger.log(
                 "drift",
@@ -313,6 +317,7 @@ class DriftTracker:
                 threshold_m=self.threshold_m,
                 team_request=any_request,
                 cooldown_active=in_cooldown,
+                after_portal=after_portal,
                 threshold_met=threshold_met,
                 triggered=triggered,
             )
@@ -405,8 +410,10 @@ class AdminSupervisor:
         cooldown_s: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
         stop_event: asyncio.Event | None = None,
+        ladder_step_fn: Callable[[], int] = lambda: 0,
     ) -> None:
         self.logger = logger
+        self.ladder_step_fn = ladder_step_fn
         self.tracker = tracker if tracker is not None else DriftTracker()
         self.classifier = classifier
         self.cadence_s = cadence_s
@@ -431,7 +438,9 @@ class AdminSupervisor:
     def _due(self, player: str) -> bool:
         """Code-side gate: drift threshold met and the player's cool-down has passed."""
         waiting = cooldown_active(self._last_whisper, player, self.clock(), self.cooldown_s)
-        return self.tracker.should_correct(player, in_cooldown=waiting, logger=self.logger)
+        # After the portal nearly all work is shared, so a "return to your role" whisper would split the group.
+        after_portal = self.ladder_step_fn() >= PORTAL_STEP
+        return self.tracker.should_correct(player, in_cooldown=waiting, after_portal=after_portal, logger=self.logger)
 
     def _send(self, player: str, text: str) -> dict[str, Any]:
         result = self.whisper(player, text)

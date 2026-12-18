@@ -846,3 +846,19 @@ def test_operator_join_is_put_in_spectator_mode_and_not_scored(tmp_path: Path) -
     assert {"type": "game_event", "event": "spectator", "player": "Amanda"}.items() <= records[0].items()
     assert any(r["type"] == "recovery" and r["reason"] == "spectator_failed" and r["player"] == "Bob" for r in records)
     assert not any(r["type"] == "ladder" for r in records)
+
+
+def test_run_without_a_cadence_option_starts_the_admin_with_the_default(tmp_path: Path, monkeypatch) -> None:
+    from mcteam.admin import AdminSupervisor
+
+    started: list[tuple[float, int]] = []
+
+    async def fake_run(self, intent_source, max_reviews=None) -> int:
+        started.append((self.cadence_s, self.ladder_step_fn()))
+        return 0
+
+    monkeypatch.setattr(AdminSupervisor, "run", fake_run)
+    _copy_harness(tmp_path)
+    asyncio.run(run_team(root=tmp_path, minutes=0.005, sim_enabled=False, dry_run=True, turn_delay_s=0.05))
+    # The dry-run default is 10 s (60 s live); the admin sees the ladder, which starts at step 0.
+    assert started == [(10.0, 0)]

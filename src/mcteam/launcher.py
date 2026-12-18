@@ -525,6 +525,7 @@ async def run_team(
             classifier=make_admin_classifier(admin_agent, logger=logger),
             cadence_s=effective_admin_cadence,
             stop_event=stop_event,
+            ladder_step_fn=lambda: ladder.highest_step,
         )
 
         proposer_llm = _build_llm("Proposer", _make_dry_run_proposer_llm)
@@ -659,7 +660,7 @@ async def run_team(
 
         for ploop in player_loops:
             tasks.append(asyncio.create_task(_guarded_player(ploop), name=f"player-{ploop.role.bot}"))
-        if admin_cadence_s is not None and admin_cadence_s > 0:
+        if effective_admin_cadence > 0:
             tasks.append(asyncio.create_task(_guarded_admin(), name="admin"))
         tasks.append(asyncio.create_task(_log_pump(), name="server-log-pump"))
 

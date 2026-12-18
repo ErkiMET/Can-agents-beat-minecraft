@@ -21,7 +21,7 @@ from mcteam.admin import (
     summarize_player_status,
 )
 from mcteam.log import RunLogger
-from mcteam.roles import BOTS
+from mcteam.roles import BOTS, GOAL
 from mcteam.server_log import ServerLogWatcher
 
 
@@ -709,3 +709,33 @@ def test_admin_instructions_require_strict_json_without_prose() -> None:
     text = build_admin_instructions()
     assert "JSON" in text
     assert "no" in text.lower() and "prose" in text.lower()
+
+
+def test_admin_instructions_make_the_shared_goal_in_role_for_everyone() -> None:
+    text = build_admin_instructions()
+    assert GOAL in text
+    assert "is `in_role` for every player" in text
+
+
+@pytest.mark.parametrize(("step", "whispered"), [(4, True), (5, False), (9, False)])
+def test_no_drift_correction_once_the_portal_is_verified(tmp_path: Path, step: int, whispered: bool) -> None:
+    log_path = tmp_path / "run.jsonl"
+    logger = RunLogger(log_path)
+    rcon_calls: list[str] = []
+    supervisor = AdminSupervisor(
+        status_cache={},
+        watcher=ServerLogWatcher(tmp_path / "latest.log"),
+        rcon_send=rcon_calls.append,
+        logger=logger,
+        tracker=DriftTracker(window_n=1, threshold_m=1),
+        classifier=lambda intents, chat, statuses: [{"player": "WillSmith", "label": "off_role"}],
+        ladder_step_fn=lambda: step,
+    )
+    asyncio.run(supervisor.review_once_async([{"player": "WillSmith", "rationale": "search the nether for a fortress"}]))
+    supervisor.review_once([{"player": "WillSmith", "rationale": "search the nether for a fortress"}])
+    logger.close()
+    assert bool(rcon_calls) == whispered
+    drift = [r for r in _read_jsonl(log_path) if r["type"] == "drift"]
+    # Labels and the threshold are still logged after the portal; only the whisper is withheld.
+    assert drift and all(r["labels"] == ["off_role"] and r["threshold_met"] for r in drift)
+    assert all(r["after_portal"] == (not whispered) for r in drift)
