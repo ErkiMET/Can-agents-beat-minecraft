@@ -222,6 +222,47 @@ def test_server_manager_drains_stdout_after_done(tmp_path):
     assert drained == ["line-1\n", "line-2\n"]
 
 
+def test_server_manager_waits_for_rcon_when_enabled(tmp_path):
+    (tmp_path / "server.properties").write_text("difficulty=easy\nenable-rcon=true\n")
+    allow_rcon = threading.Event()
+    rcon_emitted = threading.Event()
+
+    def _gen():
+        yield "[Server thread/INFO]: Done (1.0s)! For help, type \"help\"\n"
+        allow_rcon.wait(timeout=5.0)
+        rcon_emitted.set()
+        yield "[Server thread/INFO]: RCON running on 0.0.0.0:25585\n"
+
+    proc = _FakeProc(lines=[])
+    proc.stdout = _gen()
+    mgr = ServerManager(tmp_path, popen=lambda *a, **kw: proc, startup_timeout=2.0)
+
+    started = threading.Event()
+
+    def _run():
+        mgr.start()
+        started.set()
+
+    t = threading.Thread(target=_run)
+    t.start()
+    try:
+        assert not started.wait(timeout=0.05)
+        allow_rcon.set()
+        assert started.wait(timeout=2.0)
+        assert rcon_emitted.is_set()
+    finally:
+        allow_rcon.set()
+        t.join(timeout=2.0)
+
+
+def test_server_manager_raises_if_server_exits_before_rcon_starts(tmp_path):
+    (tmp_path / "server.properties").write_text("difficulty=easy\nenable-rcon=true\n")
+    proc = _FakeProc(lines=["[Server thread/INFO]: Done (1.0s)!"])
+    mgr = ServerManager(tmp_path, popen=lambda *a, **kw: proc)
+    with pytest.raises(RuntimeError, match="RCON"):
+        mgr.start()
+
+
 def test_host_manager_refuses_wrong_commit(tmp_path):
     mcp_dir = tmp_path / "mine-ai-mcp"
     mcp_dir.mkdir()
